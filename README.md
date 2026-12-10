@@ -4,12 +4,12 @@
 
 One JAR cannot run on every Minecraft version. Download the file that matches your game:
 
-- **Minecraft 26.3 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.3-1.0.5.jar
-- **Minecraft 26.2 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.2-1.0.5.jar
-- **Minecraft 26.1.2 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.1.2-1.0.5.jar
-- **Minecraft 1.21.11 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.21.11-1.0.5.jar
+- **Minecraft 26.3 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.3-1.0.6.jar
+- **Minecraft 26.2 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.2-1.0.6.jar
+- **Minecraft 26.1.2 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.1.2-1.0.6.jar
+- **Minecraft 1.21.11 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.21.11-1.0.6.jar
 - **Minecraft 1.21.1 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.21.1-1.0.0.jar
-- **Minecraft 1.20.1 (Forge):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-forge-1.20.1-1.0.5.jar
+- **Minecraft 1.20.1 (Forge):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-forge-1.20.1-1.0.6.jar
 - **Minecraft 1.20.1 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.20.1-1.0.0.jar
 
 Drop the JAR into `.minecraft/mods` with Fabric Loader installed. Files also live in [`dist/`](dist/).

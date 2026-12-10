@@ -94,7 +94,8 @@ public class VanillaMcBridge implements McBridge {
     @Override
     public void connect(Minecraft minecraft, Screen parent, String host, int port, String name) {
         rememberServer(host, port, name);
-        ServerData data = new ServerData(name == null ? "BlazeHost" : name, host + ":" + port, ServerData.Type.OTHER);
+        ServerData.Type type = isLoopback(host) ? ServerData.Type.LAN : ServerData.Type.OTHER;
+        ServerData data = new ServerData(name == null ? "BlazeHost" : name, host + ":" + port, type);
         ConnectScreen.startConnecting(parent, minecraft, ServerAddress.parseString(host + ":" + port), data, false, null);
     }
 
@@ -233,5 +234,12 @@ public class VanillaMcBridge implements McBridge {
         this.lastAddress = host;
         this.lastPort = port;
         this.lastName = name;
+    }
+
+    private static boolean isLoopback(String host) {
+        return host == null
+                || host.equals("127.0.0.1")
+                || host.equals("::1")
+                || host.equalsIgnoreCase("localhost");
     }
 }

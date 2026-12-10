@@ -10,7 +10,8 @@
   ],
   "mixins": [
     "PlayerHurtMixin",
-    "ServerChatMixin"
+    "ServerChatMixin",
+    "CompressionMixin"
   ],
   "injectors": {
     "defaultRequire": 0
