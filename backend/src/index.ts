@@ -1,4 +1,5 @@
 import { buildApp } from "./app.js";
+import { randomToken } from "./crypto.js";
 import { migrate, openDb } from "./db.js";
 import { RelayAdmin } from "./relay.js";
 
@@ -10,7 +11,7 @@ await migrate(db);
 
 const relay = new RelayAdmin(
   process.env.BLAZEHOST_RELAY_ADMIN_URL ?? "http://127.0.0.1:8788",
-  process.env.BLAZEHOST_RELAY_SECRET ?? "dev-relay-secret-change-me",
+  process.env.BLAZEHOST_RELAY_SECRET || randomToken(),
 );
 
 const app = await buildApp({
