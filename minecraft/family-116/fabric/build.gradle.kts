@@ -1,5 +1,5 @@
 plugins {
-    id("fabric-loom") version "1.7.4"
+    id("fabric-loom") version "1.20.1"
     java
 }
 

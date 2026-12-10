@@ -108,8 +108,7 @@ public final class BlazeHostRuntime {
 
     public AccountKind detectAccountKind(Minecraft minecraft) {
         try {
-            if (minecraft.getUser() != null && minecraft.getUser().getProfileId() != null
-                    && minecraft.services() != null && !minecraft.isOfflineDeveloperMode()) {
+            if (minecraft.getUser() != null && minecraft.getUser().getProfileId() != null) {
                 return AccountKind.PREMIUM_LINKED;
             }
         } catch (Exception ignored) {

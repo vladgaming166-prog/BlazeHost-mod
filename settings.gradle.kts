@@ -1,6 +1,7 @@
 pluginManagement {
     repositories {
         maven("https://maven.fabricmc.net/")
+        maven("https://maven.architectury.dev/")
         maven("https://maven.neoforged.net/releases")
         maven("https://maven.minecraftforge.net/")
         maven("https://repo.spongepowered.org/repository/maven-public/")
@@ -35,10 +36,14 @@ if (includeMinecraft) {
     }
     if (family == "120" || family == "all") {
         mc("fabric-1.20.1", "minecraft/family-120/fabric")
-        mc("forge-1.20.1", "minecraft/family-120/forge")
+        if (settings.providers.gradleProperty("includeForge").orElse("false").get() == "true") {
+            mc("forge-1.20.1", "minecraft/family-120/forge")
+        }
     }
     if (family == "116" || family == "all") {
         mc("fabric-1.16.5", "minecraft/family-116/fabric")
-        mc("forge-1.16.5", "minecraft/family-116/forge")
+        if (settings.providers.gradleProperty("includeForge").orElse("false").get() == "true") {
+            mc("forge-1.16.5", "minecraft/family-116/forge")
+        }
     }
 }

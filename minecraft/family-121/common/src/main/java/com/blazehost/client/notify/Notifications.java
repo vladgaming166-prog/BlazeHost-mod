@@ -38,7 +38,7 @@ public final class Notifications {
         synchronized (TOAST_QUEUE) {
             while (!TOAST_QUEUE.isEmpty()) {
                 String text = TOAST_QUEUE.removeFirst();
-                minecraft.getToastManager().addToast(new SystemToast(
+                minecraft.getToasts().addToast(new SystemToast(
                         SystemToast.SystemToastId.PERIODIC_NOTIFICATION,
                         Component.literal("BlazeHost"),
                         Component.literal(text.replace("§a", "").replace("§7", "").replace("§e", "").replace("§c", ""))

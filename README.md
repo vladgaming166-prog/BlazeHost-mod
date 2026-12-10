@@ -1,5 +1,16 @@
 # BlazeHost
 
+## Fabric JAR downloads
+
+One JAR cannot run on every Minecraft version. Download the file that matches your game:
+
+- **Minecraft 26.3 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.3-1.0.0.jar
+- **Minecraft 1.21.1 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.21.1-1.0.0.jar
+- **Minecraft 1.20.1 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.20.1-1.0.0.jar
+
+Drop the JAR into `.minecraft/mods` with Fabric Loader installed. Files also live in [`dist/`](dist/).
+
+
 BlazeHost turns a Minecraft **singleplayer world** into a joinable multiplayer world for other BlazeHost players — without buying a dedicated server or opening ports.
 
 The in-game UI is vanilla Minecraft (buttons, fonts, pause menu, multiplayer screen). There is no web dashboard.
