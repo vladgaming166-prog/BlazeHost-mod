@@ -1,0 +1,931 @@
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import cors from "@fastify/cors";
+import websocket from "@fastify/websocket";
+import { z } from "zod";
+import { type Db } from "./db.js";
+import {
+  generateAccessCode,
+  hashPassword,
+  normalizeUsername,
+  randomToken,
+  sha256,
+  validateUsername,
+  verifyPassword,
+} from "./crypto.js";
+import { EventHub } from "./events.js";
+import { RelayAdmin } from "./relay.js";
+
+export interface AppOptions {
+  db: Db;
+  relay: RelayAdmin;
+  relayPublicHost: string;
+  inviteTtlMs?: number;
+  usernameChangeCooldownMs?: number;
+}
+
+interface AuthedUser {
+  id: string;
+  username: string;
+  account_kind: string;
+  minecraft_uuid: string | null;
+  minecraft_name: string | null;
+  premium_verified: boolean;
+  created_at: Date | string;
+  username_changed_at: Date | string | null;
+}
+
+const registerSchema = z.object({
+  username: z.string(),
+  password: z.string().min(8).max(200),
+  accountKind: z.enum(["offline", "premium_linked"]).default("offline"),
+  minecraftUuid: z.string().max(64).optional(),
+  minecraftName: z.string().max(32).optional(),
+});
+
+const loginSchema = z.object({
+  username: z.string(),
+  password: z.string(),
+});
+
+const hostSchema = z.object({
+  visibility: z.enum(["private", "public"]).default("private"),
+  worldName: z.string().min(1).max(64).default("World"),
+  mcVersion: z.string().min(1).max(32),
+  protocolVersion: z.number().int().default(0),
+  maxPlayers: z.number().int().min(2).max(32).default(8),
+  friendsOnly: z.boolean().default(false),
+  allowOffline: z.boolean().default(true),
+  allowPremium: z.boolean().default(true),
+  chatEnabled: z.boolean().default(true),
+  pvpEnabled: z.boolean().default(true),
+  playerDamageEnabled: z.boolean().default(true),
+  relayPreference: z.string().default("relay_fallback"),
+});
+
+function isPrivateAddress(host: string): boolean {
+  const value = host.trim().toLowerCase();
+  return (
+    value === "localhost" ||
+    value.startsWith("127.") ||
+    value.startsWith("10.") ||
+    value.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(value) ||
+    value.endsWith(".local")
+  );
+}
+
+export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
+  const inviteTtlMs = options.inviteTtlMs ?? 5 * 60 * 1000;
+  const usernameCooldown = options.usernameChangeCooldownMs ?? 7 * 24 * 60 * 60 * 1000;
+  const events = new EventHub();
+  const app = Fastify({ logger: false });
+  await app.register(cors, { origin: true });
+  await app.register(websocket);
+
+  function httpError(statusCode: number, message: string): Error {
+    const error = new Error(message) as Error & { statusCode: number };
+    error.statusCode = statusCode;
+    return error;
+  }
+
+  async function authenticate(request: FastifyRequest): Promise<AuthedUser> {
+    const header = request.headers.authorization;
+    const queryToken = (request.query as { token?: string } | undefined)?.token;
+    const raw = header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : queryToken;
+    if (!raw) {
+      throw httpError(401, "Sign in to BlazeHost first.");
+    }
+    const tokenHash = sha256(raw);
+    const result = await options.db.query<AuthedUser & { expires_at: Date | string; revoked_at: Date | string | null }>(
+      `SELECT u.id, u.username, u.account_kind, u.minecraft_uuid, u.minecraft_name, u.premium_verified,
+              u.created_at, u.username_changed_at, s.expires_at, s.revoked_at
+       FROM auth_sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = $1`,
+      [tokenHash],
+    );
+    const row = result.rows[0];
+    if (!row || row.revoked_at || new Date(row.expires_at).getTime() < Date.now()) {
+      throw httpError(401, "Session expired. Sign in again.");
+    }
+    return row;
+  }
+
+  async function friendCount(userId: string): Promise<number> {
+    const result = await options.db.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM friendships
+       WHERE status = 'accepted' AND (requester_id = $1 OR addressee_id = $1)`,
+      [userId],
+    );
+    return Number(result.rows[0]?.count ?? 0);
+  }
+
+  function publicUser(user: AuthedUser, extra: { friendCount?: number } = {}) {
+    return {
+      id: user.id,
+      username: user.username,
+      accountKind: user.account_kind,
+      minecraftUuid: user.minecraft_uuid,
+      minecraftName: user.minecraft_name,
+      premiumVerified: user.premium_verified,
+      createdAt: user.created_at,
+      usernameChangedAt: user.username_changed_at,
+      friendCount: extra.friendCount ?? 0,
+    };
+  }
+
+  app.get("/health", async () => ({ ok: true, service: "blazehost-backend" }));
+
+  app.post("/v1/auth/register", async (request, reply) => {
+    const body = registerSchema.parse(request.body);
+    const usernameError = validateUsername(body.username);
+    if (usernameError) {
+      return reply.code(400).send({ code: "invalid_username", error: usernameError });
+    }
+    const normalized = normalizeUsername(body.username);
+    const existing = await options.db.query("SELECT id FROM users WHERE username_normalized = $1", [normalized]);
+    if (existing.rows.length) {
+      return reply.code(409).send({ code: "username_taken", error: "That BlazeHost username is already taken." });
+    }
+    const secret = await hashPassword(body.password);
+    const created = await options.db.query<AuthedUser>(
+      `INSERT INTO users (username, username_normalized, password_hash, password_salt, account_kind, minecraft_uuid, minecraft_name, premium_verified)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       RETURNING id, username, account_kind, minecraft_uuid, minecraft_name, premium_verified, created_at, username_changed_at`,
+      [
+        body.username.trim(),
+        normalized,
+        secret.hash,
+        secret.salt,
+        body.accountKind,
+        body.minecraftUuid ?? null,
+        body.minecraftName ?? null,
+        false,
+      ],
+    );
+    const user = created.rows[0];
+    const token = randomToken();
+    await options.db.query(
+      `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1,$2, NOW() + INTERVAL '30 days')`,
+      [user.id, sha256(token)],
+    );
+    await options.db.query(
+      `INSERT INTO presence (user_id, status, last_seen_at) VALUES ($1,'online', NOW())
+       ON CONFLICT (user_id) DO UPDATE SET status = 'online', last_seen_at = NOW()`,
+      [user.id],
+    );
+    return { token, user: publicUser(user, { friendCount: 0 }) };
+  });
+
+  app.post("/v1/auth/login", async (request, reply) => {
+    const body = loginSchema.parse(request.body);
+    const result = await options.db.query<AuthedUser & { password_hash: string; password_salt: string }>(
+      `SELECT id, username, account_kind, minecraft_uuid, minecraft_name, premium_verified, created_at, username_changed_at, password_hash, password_salt
+       FROM users WHERE username_normalized = $1`,
+      [normalizeUsername(body.username)],
+    );
+    const user = result.rows[0];
+    if (!user || !(await verifyPassword(body.password, user.password_hash, user.password_salt))) {
+      return reply.code(401).send({ code: "invalid_credentials", error: "Incorrect username or password." });
+    }
+    const token = randomToken();
+    await options.db.query(
+      `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1,$2, NOW() + INTERVAL '30 days')`,
+      [user.id, sha256(token)],
+    );
+    await options.db.query(
+      `INSERT INTO presence (user_id, status) VALUES ($1,'online')
+       ON CONFLICT (user_id) DO UPDATE SET status = 'online', last_seen_at = NOW()`,
+      [user.id],
+    );
+    return { token, user: publicUser(user, { friendCount: await friendCount(user.id) }) };
+  });
+
+  app.post("/v1/auth/logout", async (request) => {
+    const header = request.headers.authorization;
+    if (header?.startsWith("Bearer ")) {
+      await options.db.query(`UPDATE auth_sessions SET revoked_at = NOW() WHERE token_hash = $1`, [
+        sha256(header.slice("Bearer ".length)),
+      ]);
+    }
+    return { ok: true };
+  });
+
+  app.get("/v1/me", async (request) => {
+    const user = await authenticate(request);
+    return publicUser(user, { friendCount: await friendCount(user.id) });
+  });
+
+  app.post("/v1/me/username", async (request, reply) => {
+    const user = await authenticate(request);
+    const body = z.object({ username: z.string() }).parse(request.body);
+    const usernameError = validateUsername(body.username);
+    if (usernameError) {
+      return reply.code(400).send({ code: "invalid_username", error: usernameError });
+    }
+    if (user.username_changed_at && Date.now() - new Date(user.username_changed_at).getTime() < usernameCooldown) {
+      return reply.code(429).send({ code: "username_cooldown", error: "You can change your username once every 7 days." });
+    }
+    const normalized = normalizeUsername(body.username);
+    const taken = await options.db.query("SELECT id FROM users WHERE username_normalized = $1 AND id <> $2", [
+      normalized,
+      user.id,
+    ]);
+    if (taken.rows.length) {
+      return reply.code(409).send({ code: "username_taken", error: "That BlazeHost username is already taken." });
+    }
+    const updated = await options.db.query<AuthedUser>(
+      `UPDATE users SET username = $1, username_normalized = $2, username_changed_at = NOW(), updated_at = NOW()
+       WHERE id = $3
+       RETURNING id, username, account_kind, minecraft_uuid, minecraft_name, premium_verified, created_at, username_changed_at`,
+      [body.username.trim(), normalized, user.id],
+    );
+    return publicUser(updated.rows[0], { friendCount: await friendCount(user.id) });
+  });
+
+  app.post("/v1/sessions/host", async (request, reply) => {
+    const user = await authenticate(request);
+    const body = hostSchema.parse(request.body);
+    await options.db.query(
+      `UPDATE host_sessions SET status = 'stopped', stopped_at = NOW()
+       WHERE host_user_id = $1 AND status IN ('starting','live')`,
+      [user.id],
+    );
+    const accessCode = generateAccessCode();
+    const hostToken = randomToken(24);
+    const inserted = await options.db.query<{ id: string }>(
+      `INSERT INTO host_sessions (
+          host_user_id, visibility, access_code_hash, world_name, mc_version, protocol_version,
+          max_players, friends_only, allow_offline, allow_premium, chat_enabled, pvp_enabled,
+          player_damage_enabled, relay_preference, host_relay_token_hash, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'starting')
+       RETURNING id`,
+      [
+        user.id,
+        body.visibility,
+        sha256(accessCode),
+        body.worldName,
+        body.mcVersion,
+        body.protocolVersion,
+        body.maxPlayers,
+        body.friendsOnly,
+        body.allowOffline,
+        body.allowPremium,
+        body.chatEnabled,
+        body.pvpEnabled,
+        body.playerDamageEnabled,
+        body.relayPreference,
+        sha256(hostToken),
+      ],
+    );
+    const sessionId = inserted.rows[0].id;
+    let allocation;
+    try {
+      allocation = await options.relay.allocate(sessionId, hostToken, body.maxPlayers);
+    } catch (error) {
+      await options.db.query(`UPDATE host_sessions SET status = 'stopped', stopped_at = NOW() WHERE id = $1`, [sessionId]);
+      return reply.code(502).send({ code: "relay_failed", error: "Could not allocate a relay session." });
+    }
+    await options.db.query(
+      `UPDATE host_sessions SET relay_control_host = $1, relay_control_port = $2, status = 'live', last_heartbeat_at = NOW() WHERE id = $3`,
+      [allocation.controlHost, allocation.controlPort, sessionId],
+    );
+    events.send(user.id, "hosting_started", { sessionId, visibility: body.visibility });
+    return {
+      id: sessionId,
+      accessCode,
+      visibility: body.visibility,
+      worldName: body.worldName,
+      mcVersion: body.mcVersion,
+      protocolVersion: body.protocolVersion,
+      maxPlayers: body.maxPlayers,
+      playerCount: 1,
+      friendsOnly: body.friendsOnly,
+      allowOffline: body.allowOffline,
+      allowPremium: body.allowPremium,
+      chatEnabled: body.chatEnabled,
+      pvpEnabled: body.pvpEnabled,
+      playerDamageEnabled: body.playerDamageEnabled,
+      status: "live",
+      hostRelayToken: hostToken,
+      relay: {
+        controlHost: allocation.controlHost,
+        controlPort: allocation.controlPort,
+        publicHost: options.relayPublicHost,
+        publicPort: 0,
+      },
+    };
+  });
+
+  app.post("/v1/sessions/:id/regenerate-code", async (request, reply) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    const session = await loadOwnedLiveSession(id, user.id);
+    if (!session) {
+      return reply.code(404).send({ code: "not_found", error: "Hosting session not found." });
+    }
+    const accessCode = generateAccessCode();
+    await options.db.query(`UPDATE host_sessions SET access_code_hash = $1 WHERE id = $2`, [sha256(accessCode), id]);
+    return { ...session, accessCode };
+  });
+
+  app.patch("/v1/sessions/:id", async (request, reply) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    const session = await loadOwnedLiveSession(id, user.id);
+    if (!session) {
+      return reply.code(404).send({ code: "not_found", error: "Hosting session not found." });
+    }
+    const body = z
+      .object({
+        visibility: z.enum(["private", "public"]).optional(),
+        maxPlayers: z.number().int().min(2).max(32).optional(),
+        friendsOnly: z.boolean().optional(),
+        chatEnabled: z.boolean().optional(),
+        pvpEnabled: z.boolean().optional(),
+        playerDamageEnabled: z.boolean().optional(),
+      })
+      .parse(request.body ?? {});
+    await options.db.query(
+      `UPDATE host_sessions SET
+         visibility = COALESCE($1, visibility),
+         max_players = COALESCE($2, max_players),
+         friends_only = COALESCE($3, friends_only),
+         chat_enabled = COALESCE($4, chat_enabled),
+         pvp_enabled = COALESCE($5, pvp_enabled),
+         player_damage_enabled = COALESCE($6, player_damage_enabled)
+       WHERE id = $7`,
+      [
+        body.visibility ?? null,
+        body.maxPlayers ?? null,
+        body.friendsOnly ?? null,
+        body.chatEnabled ?? null,
+        body.pvpEnabled ?? null,
+        body.playerDamageEnabled ?? null,
+        id,
+      ],
+    );
+    return loadOwnedLiveSession(id, user.id);
+  });
+
+  app.delete("/v1/sessions/:id", async (request, reply) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    const session = await loadOwnedLiveSession(id, user.id);
+    if (!session) {
+      return reply.code(404).send({ code: "not_found", error: "Hosting session not found." });
+    }
+    await options.db.query(`UPDATE host_sessions SET status = 'stopped', stopped_at = NOW() WHERE id = $1`, [id]);
+    await options.relay.release(id);
+    events.send(user.id, "hosting_stopped", { sessionId: id });
+    return { ok: true };
+  });
+
+  app.post("/v1/sessions/:id/heartbeat", async (request, reply) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    const session = await loadOwnedLiveSession(id, user.id);
+    if (!session) {
+      return reply.code(404).send({ code: "not_found", error: "Hosting session not found." });
+    }
+    const body = z.object({ playerCount: z.number().int().min(0).max(64), players: z.array(z.string()).optional() }).parse(request.body);
+    const lookup = await options.relay.lookup(id);
+    await options.db.query(
+      `UPDATE host_sessions SET player_count = $1, last_heartbeat_at = NOW(),
+              relay_public_host = COALESCE($2, relay_public_host),
+              relay_public_port = COALESCE($3, relay_public_port),
+              status = 'live'
+       WHERE id = $4`,
+      [body.playerCount, lookup?.publicHost ?? null, lookup?.publicPort ?? null, id],
+    );
+    return loadOwnedLiveSession(id, user.id);
+  });
+
+  app.get("/v1/sessions/public", async (request) => {
+    const user = await authenticate(request);
+    const query = request.query as { q?: string; version?: string; friends?: string; sort?: string };
+    await expireStaleSessions();
+    const rows = await options.db.query<Record<string, unknown>>(
+      `SELECT s.id, s.host_user_id, u.username AS host_username, s.world_name, s.mc_version, s.protocol_version,
+              s.player_count, s.max_players, s.friends_only, s.visibility, s.allow_offline, s.allow_premium
+       FROM host_sessions s
+       JOIN users u ON u.id = s.host_user_id
+       WHERE s.status = 'live' AND s.visibility = 'public'
+         AND ($1::text IS NULL OR s.mc_version = $1)
+         AND ($2::text IS NULL OR u.username ILIKE '%' || $2 || '%' OR s.world_name ILIKE '%' || $2 || '%')
+       ORDER BY s.player_count DESC, s.created_at DESC
+       LIMIT 200`,
+      [query.version || null, query.q || null],
+    );
+    let sessions = rows.rows.map(toPublicSession);
+    if (query.friends === "1") {
+      const friends = await acceptedFriendIds(user.id);
+      sessions = sessions.filter((session) => friends.has(String(session.hostUserId)));
+    }
+    return { sessions };
+  });
+
+  app.get("/v1/sessions/:id/grants", async (request, reply) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    const session = await loadOwnedLiveSession(id, user.id);
+    if (!session) {
+      return reply.code(404).send({ code: "not_found", error: "Hosting session not found." });
+    }
+    await options.db.query(`DELETE FROM join_grants WHERE expires_at < NOW()`);
+    const grants = await options.db.query<{ username: string; expires_at: Date | string }>(
+      `SELECT username, expires_at FROM join_grants WHERE session_id = $1 AND expires_at > NOW()`,
+      [id],
+    );
+    return { grants: grants.rows.map((row) => ({ username: row.username, expiresAt: row.expires_at })) };
+  });
+
+  app.get("/v1/sessions/:id/ping", async (request) => {
+    await authenticate(request);
+    const { id } = request.params as { id: string };
+    const started = Date.now();
+    const lookup = await options.relay.lookup(id);
+    if (!lookup?.live) {
+      return { pingMs: -1 };
+    }
+    return { pingMs: Math.max(1, Date.now() - started) };
+  });
+
+  app.post("/v1/sessions/join", async (request, reply) => {
+    const user = await authenticate(request);
+    const body = z.object({ code: z.string().optional(), sessionId: z.string().optional() }).parse(request.body);
+    await expireStaleSessions();
+    let sessionRow;
+    if (body.code) {
+      const code = body.code.trim().toUpperCase();
+      if (!/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/.test(code)) {
+        return reply.code(400).send({ code: "invalid_code", error: "Enter a valid 6-character access code." });
+      }
+      sessionRow = await options.db.query<SessionRow>(
+        `SELECT s.*, u.username AS host_username FROM host_sessions s JOIN users u ON u.id = s.host_user_id
+         WHERE s.access_code_hash = $1 AND s.status IN ('starting','live')`,
+        [sha256(code)],
+      );
+      if (!sessionRow.rows.length) {
+        return reply.code(404).send({ code: "invalid_code", error: "That access code is invalid or expired." });
+      }
+    } else if (body.sessionId) {
+      sessionRow = await options.db.query<SessionRow>(
+        `SELECT s.*, u.username AS host_username FROM host_sessions s JOIN users u ON u.id = s.host_user_id
+         WHERE s.id = $1 AND s.status IN ('starting','live')`,
+        [body.sessionId],
+      );
+      if (!sessionRow.rows.length) {
+        return reply.code(404).send({ code: "not_found", error: "That world is no longer hosted." });
+      }
+    } else {
+      return reply.code(400).send({ code: "bad_request", error: "Provide a code or session id." });
+    }
+    const session = sessionRow.rows[0];
+    if (session.visibility === "public" && session.friends_only) {
+      const friends = await acceptedFriendIds(user.id);
+      if (!friends.has(session.host_user_id) && session.host_user_id !== user.id) {
+        return reply.code(403).send({ code: "friends_only", error: "This world is friends only." });
+      }
+    }
+    if (user.account_kind === "offline" && !session.allow_offline) {
+      return reply.code(403).send({ code: "offline_denied", error: "This host is not allowing BlazeHost offline accounts." });
+    }
+    if (user.account_kind === "premium_linked" && !session.allow_premium) {
+      return reply.code(403).send({ code: "premium_denied", error: "This host is not allowing premium Minecraft accounts." });
+    }
+    const blocked = await options.db.query(
+      `SELECT 1 FROM blocks WHERE (blocker_id = $1 AND blocked_id = $2) OR (blocker_id = $2 AND blocked_id = $1)`,
+      [user.id, session.host_user_id],
+    );
+    if (blocked.rows.length) {
+      return reply.code(403).send({ code: "blocked", error: "You cannot join this world." });
+    }
+    const lookup = await options.relay.lookup(session.id);
+    const connectHost = lookup?.publicHost || session.relay_public_host;
+    const connectPort = lookup?.publicPort || session.relay_public_port;
+    if (!connectHost || !connectPort) {
+      return reply.code(409).send({ code: "host_starting", error: "The host is still opening the world. Try again in a moment." });
+    }
+    await options.db.query(
+      `INSERT INTO join_grants (session_id, user_id, username, expires_at) VALUES ($1,$2,$3, NOW() + INTERVAL '90 seconds')`,
+      [session.id, user.id, user.username],
+    );
+    events.send(session.host_user_id, "player_joining", { username: user.username });
+    return {
+      sessionId: session.id,
+      hostUsername: session.host_username,
+      worldName: session.world_name,
+      mcVersion: session.mc_version,
+      protocolVersion: session.protocol_version,
+      connectHost,
+      connectPort,
+      viaRelay: true,
+      offlineUsername: user.username,
+    };
+  });
+
+  app.get("/v1/friends", async (request) => {
+    const user = await authenticate(request);
+    const rows = await options.db.query<FriendRow>(
+      `SELECT f.id, f.status, f.requester_id, f.addressee_id,
+              CASE WHEN f.requester_id = $1 THEN a.username ELSE r.username END AS username,
+              CASE WHEN f.requester_id = $1 THEN a.id ELSE r.id END AS other_id,
+              CASE WHEN f.requester_id = $1 THEN a.account_kind ELSE r.account_kind END AS account_kind,
+              (f.addressee_id = $1 AND f.status = 'pending') AS incoming,
+              COALESCE(p.status, 'offline') AS presence_status,
+              p.location
+       FROM friendships f
+       JOIN users r ON r.id = f.requester_id
+       JOIN users a ON a.id = f.addressee_id
+       LEFT JOIN presence p ON p.user_id = CASE WHEN f.requester_id = $1 THEN a.id ELSE r.id END
+       WHERE f.requester_id = $1 OR f.addressee_id = $1
+       ORDER BY f.created_at DESC`,
+      [user.id],
+    );
+    return {
+      friends: rows.rows.map((row) => ({
+        id: row.id,
+        username: row.username,
+        status: row.status,
+        incoming: row.incoming,
+        online: row.presence_status === "online",
+        location: row.location,
+        accountKind: row.account_kind,
+      })),
+    };
+  });
+
+  app.post("/v1/friends/request", async (request, reply) => {
+    const user = await authenticate(request);
+    const body = z.object({ username: z.string() }).parse(request.body);
+    const target = await options.db.query<AuthedUser>(
+      `SELECT id, username, account_kind, minecraft_uuid, minecraft_name, premium_verified, created_at, username_changed_at
+       FROM users WHERE username_normalized = $1`,
+      [normalizeUsername(body.username)],
+    );
+    if (!target.rows.length) {
+      return reply.code(404).send({ code: "not_found", error: "No BlazeHost user has that username." });
+    }
+    const other = target.rows[0];
+    if (other.id === user.id) {
+      return reply.code(400).send({ code: "invalid", error: "You cannot add yourself." });
+    }
+    const blocked = await options.db.query(`SELECT 1 FROM blocks WHERE blocker_id = $1 AND blocked_id = $2`, [
+      other.id,
+      user.id,
+    ]);
+    if (blocked.rows.length) {
+      return reply.code(403).send({ code: "blocked", error: "You cannot send that player a request." });
+    }
+    const inserted = await options.db.query<{ id: string }>(
+      `INSERT INTO friendships (requester_id, addressee_id, status)
+       VALUES ($1,$2,'pending')
+       ON CONFLICT (requester_id, addressee_id) DO UPDATE SET status = 'pending'
+       RETURNING id`,
+      [user.id, other.id],
+    );
+    events.send(other.id, "friend_request", { from: user.username, id: inserted.rows[0].id });
+    return { id: inserted.rows[0].id, username: other.username, status: "pending", incoming: false, online: false };
+  });
+
+  app.post("/v1/friends/:id/accept", async (request, reply) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    const updated = await options.db.query<{ requester_id: string }>(
+      `UPDATE friendships SET status = 'accepted', responded_at = NOW()
+       WHERE id = $1 AND addressee_id = $2 AND status = 'pending'
+       RETURNING requester_id`,
+      [id, user.id],
+    );
+    if (!updated.rows.length) {
+      return reply.code(404).send({ code: "not_found", error: "Friend request not found." });
+    }
+    events.send(updated.rows[0].requester_id, "friend_accepted", { username: user.username });
+    events.send(user.id, "friend_accepted", { id });
+    return { id, status: "accepted" };
+  });
+
+  app.post("/v1/friends/:id/decline", async (request) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    await options.db.query(
+      `UPDATE friendships SET status = 'declined', responded_at = NOW()
+       WHERE id = $1 AND addressee_id = $2 AND status = 'pending'`,
+      [id, user.id],
+    );
+    return { ok: true };
+  });
+
+  app.delete("/v1/friends/:id", async (request) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    await options.db.query(
+      `DELETE FROM friendships WHERE id = $1 AND (requester_id = $2 OR addressee_id = $2)`,
+      [id, user.id],
+    );
+    return { ok: true };
+  });
+
+  app.post("/v1/blocks", async (request) => {
+    const user = await authenticate(request);
+    const body = z.object({ username: z.string() }).parse(request.body);
+    const target = await options.db.query<{ id: string }>(`SELECT id FROM users WHERE username_normalized = $1`, [
+      normalizeUsername(body.username),
+    ]);
+    if (target.rows.length && target.rows[0].id !== user.id) {
+      await options.db.query(
+        `INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`,
+        [user.id, target.rows[0].id],
+      );
+      await options.db.query(
+        `DELETE FROM friendships WHERE (requester_id = $1 AND addressee_id = $2) OR (requester_id = $2 AND addressee_id = $1)`,
+        [user.id, target.rows[0].id],
+      );
+    }
+    return { ok: true };
+  });
+
+  app.get("/v1/invites", async (request) => {
+    const user = await authenticate(request);
+    await expireInvites();
+    const rows = await options.db.query<InviteRow>(
+      `SELECT i.*, f.username AS from_username, t.username AS to_username
+       FROM invites i
+       JOIN users f ON f.id = i.from_user_id
+       JOIN users t ON t.id = i.to_user_id
+       WHERE i.to_user_id = $1 OR i.from_user_id = $1
+       ORDER BY i.created_at DESC
+       LIMIT 50`,
+      [user.id],
+    );
+    return {
+      invites: rows.rows.map((row) => ({
+        id: row.id,
+        fromUsername: row.from_username,
+        toUsername: row.to_username,
+        serverAddress: row.to_user_id === user.id || row.from_user_id === user.id ? row.server_address : undefined,
+        serverPort: row.server_port,
+        serverName: row.server_name,
+        status: row.status,
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+      })),
+    };
+  });
+
+  app.post("/v1/invites", async (request, reply) => {
+    const user = await authenticate(request);
+    const body = z
+      .object({
+        username: z.string(),
+        serverAddress: z.string().min(1).max(255),
+        serverPort: z.number().int().min(1).max(65535),
+        serverName: z.string().max(64).optional(),
+      })
+      .parse(request.body);
+    if (isPrivateAddress(body.serverAddress.split(":")[0])) {
+      return reply.code(400).send({
+        code: "private_address",
+        error: "That server address is a private/LAN address, so your friend cannot use it over the internet.",
+      });
+    }
+    const target = await options.db.query<{ id: string; username: string }>(
+      `SELECT id, username FROM users WHERE username_normalized = $1`,
+      [normalizeUsername(body.username)],
+    );
+    if (!target.rows.length) {
+      return reply.code(404).send({ code: "not_found", error: "No BlazeHost user has that username." });
+    }
+    const friends = await acceptedFriendIds(user.id);
+    if (!friends.has(target.rows[0].id)) {
+      return reply.code(403).send({ code: "not_friends", error: "You can only invite accepted friends." });
+    }
+    const inserted = await options.db.query<{ id: string; expires_at: Date | string; created_at: Date | string }>(
+      `INSERT INTO invites (from_user_id, to_user_id, server_address, server_port, server_name, expires_at)
+       VALUES ($1,$2,$3,$4,$5, NOW() + INTERVAL '5 minutes')
+       RETURNING id, expires_at, created_at`,
+      [user.id, target.rows[0].id, body.serverAddress, body.serverPort, body.serverName ?? null],
+    );
+    const invite = inserted.rows[0];
+    events.send(target.rows[0].id, "invite", {
+      id: invite.id,
+      from: user.username,
+      serverName: body.serverName ?? body.serverAddress,
+    });
+    return {
+      id: invite.id,
+      fromUsername: user.username,
+      toUsername: target.rows[0].username,
+      serverAddress: body.serverAddress,
+      serverPort: body.serverPort,
+      serverName: body.serverName,
+      status: "pending",
+      expiresAt: invite.expires_at,
+      createdAt: invite.created_at,
+    };
+  });
+
+  app.post("/v1/invites/:id/accept", async (request, reply) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    await expireInvites();
+    const rows = await options.db.query<InviteRow>(
+      `SELECT i.*, f.username AS from_username, t.username AS to_username
+       FROM invites i JOIN users f ON f.id = i.from_user_id JOIN users t ON t.id = i.to_user_id
+       WHERE i.id = $1 AND i.to_user_id = $2`,
+      [id, user.id],
+    );
+    const invite = rows.rows[0];
+    if (!invite || invite.status !== "pending") {
+      return reply.code(404).send({ code: "expired", error: "That invitation is invalid or expired." });
+    }
+    await options.db.query(`UPDATE invites SET status = 'accepted' WHERE id = $1`, [id]);
+    events.send(invite.from_user_id, "invite_accepted", { username: user.username, id });
+    return {
+      sessionId: null,
+      hostUsername: invite.from_username,
+      worldName: invite.server_name ?? invite.server_address,
+      mcVersion: "",
+      protocolVersion: 0,
+      connectHost: invite.server_address,
+      connectPort: invite.server_port,
+      viaRelay: false,
+      offlineUsername: user.username,
+    };
+  });
+
+  app.post("/v1/invites/:id/decline", async (request) => {
+    const user = await authenticate(request);
+    const { id } = request.params as { id: string };
+    await options.db.query(`UPDATE invites SET status = 'declined' WHERE id = $1 AND to_user_id = $2`, [id, user.id]);
+    return { ok: true };
+  });
+
+  app.post("/v1/presence", async (request) => {
+    const user = await authenticate(request);
+    const body = z.object({ status: z.enum(["online", "offline"]), location: z.string().max(128).optional() }).parse(request.body);
+    const previous = await options.db.query<{ status: string }>(`SELECT status FROM presence WHERE user_id = $1`, [user.id]);
+    await options.db.query(
+      `INSERT INTO presence (user_id, status, location, last_seen_at) VALUES ($1,$2,$3,NOW())
+       ON CONFLICT (user_id) DO UPDATE SET status = $2, location = $3, last_seen_at = NOW()`,
+      [user.id, body.status, body.location ?? null],
+    );
+    const friends = await acceptedFriendIds(user.id);
+    const type = previous.rows[0]?.status !== body.status
+      ? body.status === "online"
+        ? "friend_online"
+        : "friend_offline"
+      : null;
+    if (type) {
+      for (const friendId of friends) {
+        events.send(friendId, type, { username: user.username, location: body.location ?? null });
+      }
+    }
+    return { ok: true };
+  });
+
+  app.get("/v1/ws", { websocket: true }, async (socket, request) => {
+    try {
+      const user = await authenticate(request);
+      const unsubscribe = events.subscribe(user.id, socket);
+      socket.send(JSON.stringify({ type: "hello", payload: { username: user.username } }));
+      socket.on("close", () => unsubscribe());
+    } catch {
+      socket.close();
+    }
+  });
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof z.ZodError) {
+      return reply.code(400).send({ code: "invalid", error: error.issues[0]?.message ?? "Invalid request" });
+    }
+    const status = (error as { statusCode?: number }).statusCode ?? 500;
+    const message = error instanceof Error ? error.message : "Internal error";
+    return reply.code(status).send({ code: status === 401 ? "unauthenticated" : "error", error: message });
+  });
+
+  async function loadOwnedLiveSession(id: string, userId: string) {
+    const result = await options.db.query<SessionRow>(
+      `SELECT s.*, u.username AS host_username FROM host_sessions s JOIN users u ON u.id = s.host_user_id
+       WHERE s.id = $1 AND s.host_user_id = $2 AND s.status IN ('starting','live')`,
+      [id, userId],
+    );
+    const row = result.rows[0];
+    if (!row) {
+      return null;
+    }
+    return {
+      id: row.id,
+      visibility: row.visibility,
+      worldName: row.world_name,
+      mcVersion: row.mc_version,
+      protocolVersion: row.protocol_version,
+      maxPlayers: row.max_players,
+      playerCount: row.player_count,
+      friendsOnly: row.friends_only,
+      allowOffline: row.allow_offline,
+      allowPremium: row.allow_premium,
+      chatEnabled: row.chat_enabled,
+      pvpEnabled: row.pvp_enabled,
+      playerDamageEnabled: row.player_damage_enabled,
+      status: row.status,
+      relay: {
+        controlHost: row.relay_control_host,
+        controlPort: row.relay_control_port,
+        publicHost: row.relay_public_host,
+        publicPort: row.relay_public_port,
+      },
+    };
+  }
+
+  async function acceptedFriendIds(userId: string): Promise<Set<string>> {
+    const rows = await options.db.query<{ id: string }>(
+      `SELECT CASE WHEN requester_id = $1 THEN addressee_id ELSE requester_id END AS id
+       FROM friendships WHERE status = 'accepted' AND (requester_id = $1 OR addressee_id = $1)`,
+      [userId],
+    );
+    return new Set(rows.rows.map((row) => row.id));
+  }
+
+  async function expireStaleSessions(): Promise<void> {
+    await options.db.query(
+      `UPDATE host_sessions SET status = 'stopped', stopped_at = NOW()
+       WHERE status IN ('starting','live') AND last_heartbeat_at < NOW() - INTERVAL '90 seconds'`,
+    );
+  }
+
+  async function expireInvites(): Promise<void> {
+    await options.db.query(
+      `UPDATE invites SET status = 'expired' WHERE status = 'pending' AND expires_at < NOW()`,
+    );
+  }
+
+  function toPublicSession(row: Record<string, unknown>) {
+    return {
+      id: row.id,
+      hostUsername: row.host_username,
+      hostUserId: row.host_user_id,
+      worldName: row.world_name,
+      mcVersion: row.mc_version,
+      protocolVersion: row.protocol_version,
+      playerCount: row.player_count,
+      maxPlayers: row.max_players,
+      friendsOnly: row.friends_only,
+      visibility: row.visibility,
+      allowOffline: row.allow_offline,
+      allowPremium: row.allow_premium,
+    };
+  }
+
+  return app;
+}
+
+interface SessionRow {
+  id: string;
+  host_user_id: string;
+  host_username: string;
+  visibility: string;
+  world_name: string;
+  mc_version: string;
+  protocol_version: number;
+  max_players: number;
+  player_count: number;
+  friends_only: boolean;
+  allow_offline: boolean;
+  allow_premium: boolean;
+  chat_enabled: boolean;
+  pvp_enabled: boolean;
+  player_damage_enabled: boolean;
+  status: string;
+  relay_control_host: string | null;
+  relay_control_port: number | null;
+  relay_public_host: string | null;
+  relay_public_port: number | null;
+}
+
+interface FriendRow {
+  id: string;
+  status: string;
+  requester_id: string;
+  addressee_id: string;
+  username: string;
+  other_id: string;
+  account_kind: string;
+  incoming: boolean;
+  presence_status: string;
+  location: string | null;
+}
+
+interface InviteRow {
+  id: string;
+  from_user_id: string;
+  to_user_id: string;
+  from_username: string;
+  to_username: string;
+  server_address: string;
+  server_port: number;
+  server_name: string | null;
+  status: string;
+  expires_at: Date | string;
+  created_at: Date | string;
+}

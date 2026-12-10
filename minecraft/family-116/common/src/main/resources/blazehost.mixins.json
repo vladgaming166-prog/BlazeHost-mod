@@ -1,0 +1,18 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.blazehost.client.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "PauseScreenMixin",
+    "JoinMultiplayerScreenMixin",
+    "MinecraftMixin"
+  ],
+  "mixins": [
+    "PlayerHurtMixin",
+    "ServerChatMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

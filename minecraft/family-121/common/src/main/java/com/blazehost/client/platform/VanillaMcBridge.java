@@ -1,0 +1,191 @@
+package com.blazehost.client.platform;
+
+import com.blazehost.client.BlazeHostRuntime;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public class VanillaMcBridge implements McBridge {
+    private final AtomicBoolean playerDamageAllowed = new AtomicBoolean(true);
+    private final AtomicBoolean chatAllowed = new AtomicBoolean(true);
+    private String lastAddress;
+    private int lastPort = 25565;
+    private String lastName;
+
+    @Override
+    public int publishLan(Minecraft minecraft, boolean commands) {
+        IntegratedServer server = minecraft.getSingleplayerServer();
+        if (server == null) {
+            return -1;
+        }
+        boolean published = server.publishServer(net.minecraft.world.level.GameType.SURVIVAL, commands, 0);
+        if (!published && !server.isPublished()) {
+            return -1;
+        }
+        return server.getPort();
+    }
+
+    @Override
+    public void stopLan(Minecraft minecraft) {
+        IntegratedServer server = minecraft.getSingleplayerServer();
+        if (server != null) {
+            /* unpublishServer is 26.x+; relay shutdown is enough */
+        }
+    }
+
+    @Override
+    public void connect(Minecraft minecraft, Screen parent, String host, int port, String name) {
+        rememberServer(host, port, name);
+        ServerData data = new ServerData(name == null ? "BlazeHost" : name, host + ":" + port, ServerData.Type.OTHER);
+        ConnectScreen.startConnecting(parent, minecraft, ServerAddress.parseString(host + ":" + port), data, false, null);
+    }
+
+    @Override
+    public void applyHostRules(Minecraft minecraft, boolean chat, boolean pvp, boolean playerDamage) {
+        IntegratedServer server = minecraft.getSingleplayerServer();
+        if (server == null) {
+            return;
+        }
+        run(server, "gamerule pvp " + pvp);
+        run(server, "gamerule fallDamage " + playerDamage);
+        run(server, "gamerule fireDamage " + playerDamage);
+        run(server, "gamerule drowningDamage " + playerDamage);
+        setChatAllowed(chat);
+        setPlayerDamageAllowed(playerDamage);
+    }
+
+    private void run(IntegratedServer server, String command) {
+        server.execute(() -> server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), command));
+    }
+
+    @Override
+    public List<String> playerNames(Minecraft minecraft) {
+        List<String> names = new ArrayList<>();
+        IntegratedServer server = minecraft.getSingleplayerServer();
+        if (server == null) {
+            return names;
+        }
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            names.add(player.getGameProfile().getName());
+        }
+        return names;
+    }
+
+    @Override
+    public String currentServerAddress(Minecraft minecraft) {
+        if (minecraft.getCurrentServer() != null) {
+            String ip = minecraft.getCurrentServer().ip;
+            if (ip.contains(":")) {
+                return ip.substring(0, ip.lastIndexOf(':'));
+            }
+            return ip;
+        }
+        return lastAddress;
+    }
+
+    @Override
+    public int currentServerPort(Minecraft minecraft) {
+        if (minecraft.getCurrentServer() != null) {
+            String ip = minecraft.getCurrentServer().ip;
+            int split = ip.lastIndexOf(':');
+            if (split > 0) {
+                try {
+                    return Integer.parseInt(ip.substring(split + 1));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return lastPort;
+    }
+
+    @Override
+    public String currentServerName(Minecraft minecraft) {
+        if (minecraft.getCurrentServer() != null) {
+            return minecraft.getCurrentServer().name;
+        }
+        return lastName;
+    }
+
+    @Override
+    public boolean isSingleplayer(Minecraft minecraft) {
+        return minecraft.isLocalServer() && minecraft.getSingleplayerServer() != null;
+    }
+
+    @Override
+    public boolean isMultiplayer(Minecraft minecraft) {
+        return minecraft.getConnection() != null && !minecraft.isLocalServer();
+    }
+
+    @Override
+    public String worldName(Minecraft minecraft) {
+        if (minecraft.getSingleplayerServer() != null) {
+            return minecraft.getSingleplayerServer().getWorldData().getLevelName();
+        }
+        return "World";
+    }
+
+    @Override
+    public String minecraftVersion() {
+        return SharedConstants.getCurrentVersion().getName();
+    }
+
+    @Override
+    public int protocolVersion() {
+        return SharedConstants.getProtocolVersion();
+    }
+
+    @Override
+    public void disconnectUnauthorized(Minecraft minecraft, Set<String> allowedUsernames, String hostUsername) {
+        IntegratedServer server = minecraft.getSingleplayerServer();
+        if (server == null) {
+            return;
+        }
+        server.execute(() -> {
+            for (ServerPlayer player : List.copyOf(server.getPlayerList().getPlayers())) {
+                String name = player.getGameProfile().getName();
+                if (name.equals(hostUsername) || allowedUsernames.contains(name)) {
+                    continue;
+                }
+                player.connection.disconnect(Component.literal("BlazeHost: you are not authorized to join this world."));
+            }
+        });
+    }
+
+    @Override
+    public void setPlayerDamageAllowed(boolean allowed) {
+        playerDamageAllowed.set(allowed);
+    }
+
+    @Override
+    public void setChatAllowed(boolean allowed) {
+        chatAllowed.set(allowed);
+    }
+
+    @Override
+    public boolean isPlayerDamageAllowed() {
+        return playerDamageAllowed.get();
+    }
+
+    @Override
+    public boolean isChatAllowed() {
+        return chatAllowed.get();
+    }
+
+    public void rememberServer(String host, int port, String name) {
+        this.lastAddress = host;
+        this.lastPort = port;
+        this.lastName = name;
+    }
+}

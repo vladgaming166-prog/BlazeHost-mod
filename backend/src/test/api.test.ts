@@ -1,0 +1,208 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildApp } from "../app.js";
+import { migrate, openDb, type Db } from "../db.js";
+import type { RelayAdmin } from "../relay.js";
+import type { FastifyInstance } from "fastify";
+
+class MemoryRelay implements Pick<RelayAdmin, "allocate" | "lookup" | "release"> {
+  sessions = new Map<string, { token: string; live: boolean; publicPort: number }>();
+  nextPort = 27000;
+
+  async allocate(sessionId: string, token: string): Promise<{ controlHost: string; controlPort: number }> {
+    this.sessions.set(sessionId, { token, live: true, publicPort: this.nextPort++ });
+    return { controlHost: "127.0.0.1", controlPort: 25580 };
+  }
+
+  async lookup(sessionId: string) {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      return null;
+    }
+    return { live: session.live, publicHost: "127.0.0.1", publicPort: session.publicPort };
+  }
+
+  async release(sessionId: string): Promise<void> {
+    this.sessions.delete(sessionId);
+  }
+}
+
+describe("BlazeHost backend", () => {
+  let db: Db;
+  let app: FastifyInstance;
+  let relay: MemoryRelay;
+
+  beforeEach(async () => {
+    db = await openDb();
+    await migrate(db);
+    relay = new MemoryRelay();
+    app = await buildApp({
+      db,
+      relay: relay as unknown as RelayAdmin,
+      relayPublicHost: "127.0.0.1",
+      usernameChangeCooldownMs: 1,
+    });
+  });
+
+  afterEach(async () => {
+    if (app) {
+      await app.close();
+    }
+    if (db) {
+      await db.close();
+    }
+  });
+
+  async function register(username: string, password = "password123") {
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: { username, password, accountKind: "offline" },
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json() as { token: string; user: { id: string; username: string } };
+  }
+
+  it("rejects duplicate usernames and keeps passwords out of responses", async () => {
+    await register("Alex");
+    const duplicate = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: { username: "alex", password: "password123", accountKind: "offline" },
+    });
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json().code).toBe("username_taken");
+    const login = await app.inject({
+      method: "POST",
+      url: "/v1/auth/login",
+      payload: { username: "Alex", password: "password123" },
+    });
+    const body = login.json();
+    expect(body.token).toBeTruthy();
+    expect(JSON.stringify(body)).not.toContain("password123");
+    expect(JSON.stringify(body)).not.toContain("password_hash");
+  });
+
+  it("hosts a private world, regenerates codes, and lets a friend join with the code", async () => {
+    const host = await register("HostUser");
+    const guest = await register("GuestUser");
+    const hosted = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/host",
+      headers: { authorization: `Bearer ${host.token}` },
+      payload: {
+        visibility: "private",
+        worldName: "Survival",
+        mcVersion: "26.3",
+        protocolVersion: 777,
+        maxPlayers: 8,
+      },
+    });
+    expect(hosted.statusCode).toBe(200);
+    const session = hosted.json();
+    expect(session.accessCode).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/);
+    expect(session.hostRelayToken).toBeTruthy();
+    expect(relay.sessions.has(session.id)).toBe(true);
+
+    const publicList = await app.inject({
+      method: "GET",
+      url: "/v1/sessions/public",
+      headers: { authorization: `Bearer ${guest.token}` },
+    });
+    expect(publicList.json().sessions).toHaveLength(0);
+
+    const joinBad = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/join",
+      headers: { authorization: `Bearer ${guest.token}` },
+      payload: { code: "AAAAAA" },
+    });
+    expect(joinBad.statusCode).toBe(404);
+
+    const join = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/join",
+      headers: { authorization: `Bearer ${guest.token}` },
+      payload: { code: session.accessCode },
+    });
+    expect(join.statusCode).toBe(200);
+    const info = join.json();
+    expect(info.connectHost).toBe("127.0.0.1");
+    expect(info.connectPort).toBeGreaterThan(0);
+    expect(info.viaRelay).toBe(true);
+    expect(info.offlineUsername).toBe("GuestUser");
+  });
+
+  it("lists public sessions and hides them when hosting stops", async () => {
+    const host = await register("PublicHost");
+    const guest = await register("Browser");
+    const hosted = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/host",
+      headers: { authorization: `Bearer ${host.token}` },
+      payload: { visibility: "public", worldName: "Town", mcVersion: "26.3", protocolVersion: 777 },
+    });
+    const listed = await app.inject({
+      method: "GET",
+      url: "/v1/sessions/public?q=Town&version=26.3&sort=players",
+      headers: { authorization: `Bearer ${guest.token}` },
+    });
+    expect(listed.json().sessions).toHaveLength(1);
+    expect(listed.json().sessions[0].hostUsername).toBe("PublicHost");
+    await app.inject({
+      method: "DELETE",
+      url: `/v1/sessions/${hosted.json().id}`,
+      headers: { authorization: `Bearer ${host.token}` },
+    });
+    const after = await app.inject({
+      method: "GET",
+      url: "/v1/sessions/public",
+      headers: { authorization: `Bearer ${guest.token}` },
+    });
+    expect(after.json().sessions).toHaveLength(0);
+  });
+
+  it("stores friends server-side and invites them to the exact multiplayer address", async () => {
+    const a = await register("Alpha");
+    const b = await register("Bravo");
+    const requestFriend = await app.inject({
+      method: "POST",
+      url: "/v1/friends/request",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: { username: "Bravo" },
+    });
+    const friendId = requestFriend.json().id;
+    const incoming = await app.inject({
+      method: "GET",
+      url: "/v1/friends",
+      headers: { authorization: `Bearer ${b.token}` },
+    });
+    expect(incoming.json().friends[0].incoming).toBe(true);
+    await app.inject({
+      method: "POST",
+      url: `/v1/friends/${friendId}/accept`,
+      headers: { authorization: `Bearer ${b.token}` },
+    });
+    const invite = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: { username: "Bravo", serverAddress: "mc.hypixel.net", serverPort: 25565, serverName: "Hypixel" },
+    });
+    expect(invite.statusCode).toBe(200);
+    const lanDenied = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: { username: "Bravo", serverAddress: "192.168.1.20", serverPort: 25565 },
+    });
+    expect(lanDenied.statusCode).toBe(400);
+    const accepted = await app.inject({
+      method: "POST",
+      url: `/v1/invites/${invite.json().id}/accept`,
+      headers: { authorization: `Bearer ${b.token}` },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json().connectHost).toBe("mc.hypixel.net");
+    expect(accepted.json().connectPort).toBe(25565);
+  });
+});

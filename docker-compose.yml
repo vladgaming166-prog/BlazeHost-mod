@@ -1,0 +1,62 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: blazehost
+      POSTGRES_PASSWORD: blazehost
+      POSTGRES_DB: blazehost
+    ports:
+      - "5432:5432"
+    volumes:
+      - blazehost-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blazehost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  backend:
+    image: node:22-bookworm
+    working_dir: /app
+    volumes:
+      - ./backend:/app
+    environment:
+      PORT: 8787
+      HOST: 0.0.0.0
+      DATABASE_URL: postgres://blazehost:blazehost@postgres:5432/blazehost
+      BLAZEHOST_RELAY_ADMIN_URL: http://relay:8788
+      BLAZEHOST_RELAY_SECRET: change-this-relay-secret
+      BLAZEHOST_RELAY_PUBLIC_HOST: localhost
+    command: bash -lc "npm install && npx tsx src/index.ts"
+    ports:
+      - "8787:8787"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      relay:
+        condition: service_started
+
+  relay:
+    image: eclipse-temurin:17-jre
+    working_dir: /app
+    volumes:
+      - ./relay/build/libs:/app
+    environment:
+      BLAZEHOST_RELAY_BIND: 0.0.0.0
+      BLAZEHOST_RELAY_PUBLIC_HOST: localhost
+      BLAZEHOST_RELAY_CONTROL_PORT: 25580
+      BLAZEHOST_RELAY_ADMIN_PORT: 8788
+      BLAZEHOST_RELAY_SECRET: change-this-relay-secret
+    command: bash -lc "java -jar /app/relay-1.0.0-all.jar"
+    ports:
+      - "25580:25580"
+      - "8788:8788"
+      - "26000-26100:26000-26100"
+
+volumes:
+  blazehost-pg:

@@ -1,0 +1,335 @@
+package com.blazehost.core;
+
+import com.blazehost.core.api.ApiClient;
+import com.blazehost.core.api.ApiException;
+import com.blazehost.core.config.BlazeHostConfig;
+import com.blazehost.core.model.AccountKind;
+import com.blazehost.core.model.AuthSession;
+import com.blazehost.core.model.FriendEntry;
+import com.blazehost.core.model.HostSession;
+import com.blazehost.core.model.HostSettings;
+import com.blazehost.core.model.Invite;
+import com.blazehost.core.model.JoinInfo;
+import com.blazehost.core.model.PublicSession;
+import com.blazehost.core.model.UserProfile;
+import com.blazehost.core.model.Visibility;
+import com.blazehost.core.net.HostRelayTunnel;
+import com.blazehost.core.util.AccessCodes;
+import com.blazehost.core.util.Usernames;
+import com.google.gson.JsonObject;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import java.util.function.IntSupplier;
+
+public final class BlazeHostClient {
+    private static BlazeHostClient instance;
+
+    private final BlazeHostConfig config;
+    private final Path configPath;
+    private final ApiClient api;
+    private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "blazehost-client");
+        t.setDaemon(true);
+        return t;
+    });
+    private final List<Consumer<String>> chatListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<String>> toastListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<JsonObject>> eventListeners = new CopyOnWriteArrayList<>();
+
+    private volatile AuthSession auth;
+    private volatile HostSession hosting;
+    private volatile HostRelayTunnel tunnel;
+    private volatile IntSupplier localGamePort = () -> -1;
+
+    public static synchronized BlazeHostClient initialize(Path configPath) {
+        BlazeHostConfig config = BlazeHostConfig.load(configPath);
+        instance = new BlazeHostClient(config, configPath);
+        if (config.sessionToken != null && !config.sessionToken.isBlank()) {
+            instance.api.setBearerToken(config.sessionToken);
+            try {
+                UserProfile me = instance.api.me();
+                AuthSession session = new AuthSession();
+                session.token = config.sessionToken;
+                session.user = me;
+                instance.auth = session;
+            } catch (ApiException e) {
+                config.sessionToken = null;
+                instance.api.setBearerToken(null);
+            }
+        }
+        return instance;
+    }
+
+    public static BlazeHostClient get() {
+        return instance;
+    }
+
+    public BlazeHostClient(BlazeHostConfig config, Path configPath) {
+        this.config = Objects.requireNonNull(config);
+        this.configPath = configPath;
+        this.api = new ApiClient(config.apiBaseUrl);
+    }
+
+    public BlazeHostConfig config() {
+        return config;
+    }
+
+    public ApiClient api() {
+        return api;
+    }
+
+    public boolean isLoggedIn() {
+        return auth != null && auth.user != null && api.getBearerToken() != null;
+    }
+
+    public UserProfile user() {
+        return auth == null ? null : auth.user;
+    }
+
+    public HostSession hosting() {
+        return hosting;
+    }
+
+    public boolean isHosting() {
+        return hosting != null && tunnel != null && tunnel.isRunning();
+    }
+
+    public void setLocalGamePort(IntSupplier localGamePort) {
+        this.localGamePort = localGamePort;
+    }
+
+    public void addChatListener(Consumer<String> listener) {
+        chatListeners.add(listener);
+    }
+
+    public void addToastListener(Consumer<String> listener) {
+        toastListeners.add(listener);
+    }
+
+    public void notifyChat(String message) {
+        for (Consumer<String> listener : chatListeners) {
+            listener.accept(message);
+        }
+    }
+
+    public void notifyToast(String message) {
+        if (!config.notifications) {
+            return;
+        }
+        for (Consumer<String> listener : toastListeners) {
+            listener.accept(message);
+        }
+        notifyChat(message);
+    }
+
+    public AuthSession register(String username, String password, AccountKind kind, String uuid, String mcName) {
+        String error = Usernames.validate(username);
+        if (error != null) {
+            throw new ApiException(400, "invalid_username", error);
+        }
+        if (password == null || password.length() < 8) {
+            throw new ApiException(400, "invalid_password", "Password must be at least 8 characters.");
+        }
+        AuthSession session = api.register(username, password, kind, uuid, mcName);
+        storeAuth(session);
+        return session;
+    }
+
+    public AuthSession login(String username, String password) {
+        AuthSession session = api.login(username, password);
+        storeAuth(session);
+        return session;
+    }
+
+    public void logout() {
+        try {
+            if (isLoggedIn()) {
+                api.logout();
+            }
+        } catch (ApiException ignored) {
+        }
+        stopHostingQuietly();
+        auth = null;
+        api.setBearerToken(null);
+        config.sessionToken = null;
+        saveConfigQuietly();
+    }
+
+    public HostSession startHosting(HostSettings settings) {
+        if (!isLoggedIn()) {
+            throw new ApiException(401, "unauthenticated", "Sign in to BlazeHost first.");
+        }
+        if (settings.maxPlayers < 2) {
+            settings.maxPlayers = 2;
+        }
+        HostSession session = api.startHosting(settings);
+        hosting = session;
+        try {
+            tunnel = new HostRelayTunnel(session.relay, session.id, session.hostRelayToken, localGamePort);
+            tunnel.start();
+        } catch (IOException e) {
+            try {
+                api.stopHosting(session.id);
+            } catch (ApiException ignored) {
+            }
+            hosting = null;
+            throw new ApiException(502, "relay_failed", "Could not open the BlazeHost relay: " + e.getMessage());
+        }
+        String code = session.accessCode == null ? "------" : session.accessCode;
+        notifyChat("§aHost started! §7The code is: §e" + code);
+        notifyToast("§aBlazeHost is now hosting this world.");
+        return session;
+    }
+
+    public HostSession regenerateCode() {
+        requireHosting();
+        HostSession session = api.regenerateCode(hosting.id);
+        hosting.accessCode = session.accessCode;
+        notifyChat("§aHost started! §7The code is: §e" + session.accessCode);
+        return hosting;
+    }
+
+    public HostSession setVisibility(Visibility visibility) {
+        requireHosting();
+        JsonObject patch = new JsonObject();
+        patch.addProperty("visibility", visibility == Visibility.PUBLIC ? "public" : "private");
+        HostSession session = api.updateHosting(hosting.id, patch);
+        hosting.visibility = session.visibility;
+        return hosting;
+    }
+
+    public void heartbeat(int playerCount, List<String> names) {
+        if (hosting == null) {
+            return;
+        }
+        try {
+            HostSession updated = api.heartbeat(hosting.id, playerCount, names);
+            hosting.playerCount = updated.playerCount;
+            hosting.status = updated.status;
+        } catch (ApiException ignored) {
+        }
+    }
+
+    public void stopHosting() {
+        stopHostingQuietly();
+        notifyToast("§7BlazeHost hosting stopped.");
+    }
+
+    public List<PublicSession> browse(String query, String version, boolean friendsOnly, String sort) {
+        List<PublicSession> sessions = api.browse(query, version, friendsOnly, sort);
+        for (PublicSession session : sessions) {
+            try {
+                session.pingMs = api.pingSession(session.id);
+            } catch (ApiException e) {
+                session.pingMs = -1;
+            }
+        }
+        if ("ping".equals(sort)) {
+            sessions.sort((a, b) -> Integer.compare(pingOrMax(a.pingMs), pingOrMax(b.pingMs)));
+        } else if ("players".equals(sort)) {
+            sessions.sort((a, b) -> Integer.compare(b.playerCount, a.playerCount));
+        }
+        return sessions;
+    }
+
+    public JoinInfo joinByCode(String code) {
+        String normalized = AccessCodes.normalize(code);
+        if (!AccessCodes.isValid(normalized) && !AccessCodes.isValid(code == null ? "" : code.trim().toUpperCase())) {
+            String attempt = code == null ? "" : code.trim().toUpperCase();
+            if (!AccessCodes.isValid(attempt)) {
+                throw new ApiException(400, "invalid_code", "Enter a valid 6-character access code.");
+            }
+            normalized = attempt;
+        }
+        if (!AccessCodes.isValid(normalized)) {
+            normalized = code.trim().toUpperCase();
+        }
+        return api.joinByCode(normalized);
+    }
+
+    public JoinInfo joinPublic(String sessionId) {
+        return api.joinSession(sessionId);
+    }
+
+    public List<FriendEntry> friends() {
+        return api.friends();
+    }
+
+    public List<FriendEntry> searchFriends(String query) {
+        List<FriendEntry> all = api.friends();
+        if (query == null || query.isBlank()) {
+            return all;
+        }
+        String q = query.toLowerCase();
+        List<FriendEntry> filtered = new ArrayList<>();
+        for (FriendEntry friend : all) {
+            if (friend.username != null && friend.username.toLowerCase().contains(q)) {
+                filtered.add(friend);
+            }
+        }
+        return filtered;
+    }
+
+    public Invite inviteFriend(String username, String address, int port, String name) {
+        return api.createInvite(username, address, port, name);
+    }
+
+    public JoinInfo acceptInvite(String id) {
+        return api.acceptInvite(id);
+    }
+
+    public ExecutorService executor() {
+        return executor;
+    }
+
+    public void saveConfigQuietly() {
+        if (configPath == null) {
+            return;
+        }
+        try {
+            config.save(configPath);
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void storeAuth(AuthSession session) {
+        this.auth = session;
+        api.setBearerToken(session.token);
+        config.sessionToken = session.token;
+        saveConfigQuietly();
+    }
+
+    private void requireHosting() {
+        if (hosting == null) {
+            throw new ApiException(400, "not_hosting", "You are not hosting a world.");
+        }
+    }
+
+    private void stopHostingQuietly() {
+        HostRelayTunnel currentTunnel = tunnel;
+        tunnel = null;
+        if (currentTunnel != null) {
+            currentTunnel.close();
+        }
+        HostSession current = hosting;
+        hosting = null;
+        if (current != null) {
+            try {
+                api.stopHosting(current.id);
+            } catch (ApiException ignored) {
+            }
+        }
+    }
+
+    private static int pingOrMax(int ping) {
+        return ping < 0 ? Integer.MAX_VALUE : ping;
+    }
+}
