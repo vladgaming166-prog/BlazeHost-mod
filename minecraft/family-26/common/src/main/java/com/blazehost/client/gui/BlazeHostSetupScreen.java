@@ -16,6 +16,7 @@ public class BlazeHostSetupScreen extends Screen {
     private final Screen parent;
     private EditBox username;
     private EditBox password;
+    private EditBox apiUrl;
     private StringWidget status;
     private boolean registerMode = true;
 
@@ -38,14 +39,20 @@ public class BlazeHostSetupScreen extends Screen {
         this.password.setMaxLength(128);
         this.password.setHint(Component.literal("Password"));
         this.addRenderableWidget(this.password);
+        this.apiUrl = new EditBox(this.font, cx - 100, y + 96, 200, 20, Component.literal("API URL"));
+        this.apiUrl.setMaxLength(200);
+        String currentApi = BlazeHostClient.get().config().apiBaseUrl;
+        this.apiUrl.setValue(currentApi == null || currentApi.isBlank() ? "auto" : currentApi);
+        this.apiUrl.setHint(Component.literal("API URL (auto)"));
+        this.addRenderableWidget(this.apiUrl);
         this.addRenderableWidget(CycleButton.onOffBuilder(this.registerMode)
-                .create(cx - 100, y + 96, 200, 20, Component.literal("Create account"), (button, value) -> this.registerMode = value));
-        this.status = Widgets.subtitle(this, this.font, y + 124, "");
+                .create(cx - 100, y + 120, 200, 20, Component.literal("Create account"), (button, value) -> this.registerMode = value));
+        this.status = Widgets.subtitle(this, this.font, y + 144, "");
         this.addRenderableWidget(this.status);
         this.addRenderableWidget(Button.builder(Component.literal(this.registerMode ? "Register" : "Log in"), button -> submit())
-                .bounds(cx - 100, y + 148, 200, 20).build());
+                .bounds(cx - 100, y + 168, 200, 20).build());
         this.addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, button -> this.minecraft.gui.setScreen(this.parent))
-                .bounds(cx - 100, y + 176, 200, 20).build());
+                .bounds(cx - 100, y + 192, 200, 20).build());
         this.setInitialFocus(this.username);
     }
 
@@ -62,6 +69,9 @@ public class BlazeHostSetupScreen extends Screen {
             return;
         }
         this.status.setMessage(Component.literal("Connecting..."));
+        String server = this.apiUrl.getValue().isBlank() ? "auto" : this.apiUrl.getValue().trim();
+        BlazeHostClient.get().config().apiBaseUrl = server;
+        BlazeHostClient.get().saveConfigQuietly();
         BlazeHostClient.get().executor().execute(() -> {
             try {
                 if (this.registerMode) {

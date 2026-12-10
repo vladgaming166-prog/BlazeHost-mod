@@ -38,8 +38,14 @@ class PostgresDb implements Db {
 }
 
 export async function openDb(databaseUrl?: string): Promise<Db> {
-  if (databaseUrl && databaseUrl.startsWith("postgres")) {
-    const sql = postgres(databaseUrl, { max: 10, idle_timeout: 20 });
+  const url = (databaseUrl ?? process.env.DATABASE_URL ?? "").trim();
+  if (url.startsWith("postgres")) {
+    const local = /localhost|127\.0\.0\.1/.test(url);
+    const sql = postgres(url, {
+      max: 5,
+      idle_timeout: 20,
+      ssl: local ? false : "require",
+    });
     return new PostgresDb(sql);
   }
   const client = new PGlite();

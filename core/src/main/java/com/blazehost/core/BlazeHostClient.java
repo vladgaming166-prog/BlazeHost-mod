@@ -2,6 +2,7 @@ package com.blazehost.core;
 
 import com.blazehost.core.api.ApiClient;
 import com.blazehost.core.api.ApiException;
+import com.blazehost.core.api.EndpointDiscovery;
 import com.blazehost.core.config.BlazeHostConfig;
 import com.blazehost.core.model.AccountKind;
 import com.blazehost.core.model.AuthSession;
@@ -34,7 +35,7 @@ public final class BlazeHostClient {
 
     private final BlazeHostConfig config;
     private final Path configPath;
-    private final ApiClient api;
+    private volatile ApiClient api;
     private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "blazehost-client");
         t.setDaemon(true);
@@ -53,16 +54,16 @@ public final class BlazeHostClient {
         BlazeHostConfig config = BlazeHostConfig.load(configPath);
         instance = new BlazeHostClient(config, configPath);
         if (config.sessionToken != null && !config.sessionToken.isBlank()) {
-            instance.api.setBearerToken(config.sessionToken);
+            instance.api().setBearerToken(config.sessionToken);
             try {
-                UserProfile me = instance.api.me();
+                UserProfile me = instance.api().me();
                 AuthSession session = new AuthSession();
                 session.token = config.sessionToken;
                 session.user = me;
                 instance.auth = session;
             } catch (ApiException e) {
                 config.sessionToken = null;
-                instance.api.setBearerToken(null);
+                instance.api().setBearerToken(null);
             }
         }
         return instance;
@@ -75,19 +76,27 @@ public final class BlazeHostClient {
     public BlazeHostClient(BlazeHostConfig config, Path configPath) {
         this.config = Objects.requireNonNull(config);
         this.configPath = configPath;
-        this.api = new ApiClient(config.apiBaseUrl);
+        this.api = new ApiClient(EndpointDiscovery.resolve(config.apiBaseUrl));
     }
 
     public BlazeHostConfig config() {
         return config;
     }
 
-    public ApiClient api() {
+    public synchronized ApiClient api() {
+        String resolved = EndpointDiscovery.resolve(config.apiBaseUrl);
+        if (api == null || !resolved.equals(api.getBaseUrl())) {
+            String token = api != null ? api.getBearerToken() : config.sessionToken;
+            api = new ApiClient(resolved);
+            if (token != null && !token.isBlank()) {
+                api.setBearerToken(token);
+            }
+        }
         return api;
     }
 
     public boolean isLoggedIn() {
-        return auth != null && auth.user != null && api.getBearerToken() != null;
+        return auth != null && auth.user != null && api().getBearerToken() != null;
     }
 
     public UserProfile user() {
@@ -138,13 +147,13 @@ public final class BlazeHostClient {
         if (password == null || password.length() < 8) {
             throw new ApiException(400, "invalid_password", "Password must be at least 8 characters.");
         }
-        AuthSession session = api.register(username, password, kind, uuid, mcName);
+        AuthSession session = api().register(username, password, kind, uuid, mcName);
         storeAuth(session);
         return session;
     }
 
     public AuthSession login(String username, String password) {
-        AuthSession session = api.login(username, password);
+        AuthSession session = api().login(username, password);
         storeAuth(session);
         return session;
     }
@@ -152,13 +161,13 @@ public final class BlazeHostClient {
     public void logout() {
         try {
             if (isLoggedIn()) {
-                api.logout();
+                api().logout();
             }
         } catch (ApiException ignored) {
         }
         stopHostingQuietly();
         auth = null;
-        api.setBearerToken(null);
+        api().setBearerToken(null);
         config.sessionToken = null;
         saveConfigQuietly();
     }
@@ -170,14 +179,14 @@ public final class BlazeHostClient {
         if (settings.maxPlayers < 2) {
             settings.maxPlayers = 2;
         }
-        HostSession session = api.startHosting(settings);
+        HostSession session = api().startHosting(settings);
         hosting = session;
         try {
             tunnel = new HostRelayTunnel(session.relay, session.id, session.hostRelayToken, localGamePort);
             tunnel.start();
         } catch (IOException e) {
             try {
-                api.stopHosting(session.id);
+                api().stopHosting(session.id);
             } catch (ApiException ignored) {
             }
             hosting = null;
@@ -191,7 +200,7 @@ public final class BlazeHostClient {
 
     public HostSession regenerateCode() {
         requireHosting();
-        HostSession session = api.regenerateCode(hosting.id);
+        HostSession session = api().regenerateCode(hosting.id);
         hosting.accessCode = session.accessCode;
         notifyChat("§aHost started! §7The code is: §e" + session.accessCode);
         return hosting;
@@ -201,7 +210,7 @@ public final class BlazeHostClient {
         requireHosting();
         JsonObject patch = new JsonObject();
         patch.addProperty("visibility", visibility == Visibility.PUBLIC ? "public" : "private");
-        HostSession session = api.updateHosting(hosting.id, patch);
+        HostSession session = api().updateHosting(hosting.id, patch);
         hosting.visibility = session.visibility;
         return hosting;
     }
@@ -211,7 +220,7 @@ public final class BlazeHostClient {
             return;
         }
         try {
-            HostSession updated = api.heartbeat(hosting.id, playerCount, names);
+            HostSession updated = api().heartbeat(hosting.id, playerCount, names);
             hosting.playerCount = updated.playerCount;
             hosting.status = updated.status;
         } catch (ApiException ignored) {
@@ -224,10 +233,10 @@ public final class BlazeHostClient {
     }
 
     public List<PublicSession> browse(String query, String version, boolean friendsOnly, String sort) {
-        List<PublicSession> sessions = api.browse(query, version, friendsOnly, sort);
+        List<PublicSession> sessions = api().browse(query, version, friendsOnly, sort);
         for (PublicSession session : sessions) {
             try {
-                session.pingMs = api.pingSession(session.id);
+                session.pingMs = api().pingSession(session.id);
             } catch (ApiException e) {
                 session.pingMs = -1;
             }
@@ -252,19 +261,19 @@ public final class BlazeHostClient {
         if (!AccessCodes.isValid(normalized)) {
             normalized = code.trim().toUpperCase();
         }
-        return api.joinByCode(normalized);
+        return api().joinByCode(normalized);
     }
 
     public JoinInfo joinPublic(String sessionId) {
-        return api.joinSession(sessionId);
+        return api().joinSession(sessionId);
     }
 
     public List<FriendEntry> friends() {
-        return api.friends();
+        return api().friends();
     }
 
     public List<FriendEntry> searchFriends(String query) {
-        List<FriendEntry> all = api.friends();
+        List<FriendEntry> all = api().friends();
         if (query == null || query.isBlank()) {
             return all;
         }
@@ -279,11 +288,11 @@ public final class BlazeHostClient {
     }
 
     public Invite inviteFriend(String username, String address, int port, String name) {
-        return api.createInvite(username, address, port, name);
+        return api().createInvite(username, address, port, name);
     }
 
     public JoinInfo acceptInvite(String id) {
-        return api.acceptInvite(id);
+        return api().acceptInvite(id);
     }
 
     public ExecutorService executor() {
@@ -302,7 +311,7 @@ public final class BlazeHostClient {
 
     private void storeAuth(AuthSession session) {
         this.auth = session;
-        api.setBearerToken(session.token);
+        api().setBearerToken(session.token);
         config.sessionToken = session.token;
         saveConfigQuietly();
     }
@@ -323,7 +332,7 @@ public final class BlazeHostClient {
         hosting = null;
         if (current != null) {
             try {
-                api.stopHosting(current.id);
+                api().stopHosting(current.id);
             } catch (ApiException ignored) {
             }
         }

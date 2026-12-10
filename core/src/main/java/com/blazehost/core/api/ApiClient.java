@@ -31,10 +31,16 @@ public final class ApiClient {
     private volatile String bearerToken;
 
     public ApiClient(String baseUrl) {
-        this.baseUrl = trimSlash(baseUrl);
+        this.baseUrl = EndpointDiscovery.trimSlash(baseUrl);
         this.http = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NORMAL)
                 .connectTimeout(Duration.ofSeconds(8))
                 .build();
+    }
+
+    public String getBaseUrl() {
+        return baseUrl;
     }
 
     public void setBearerToken(String token) {
@@ -261,7 +267,8 @@ public final class ApiClient {
             Thread.currentThread().interrupt();
             throw new ApiException(0, "interrupted", "Request interrupted");
         } catch (IOException e) {
-            throw new ApiException(0, "network", e.getMessage() == null ? "Network error" : e.getMessage());
+            String detail = e.getMessage() == null ? "Connection failed" : e.getMessage();
+            throw new ApiException(0, "network", "Cannot reach BlazeHost at " + this.baseUrl + " (" + detail + ")");
         }
     }
 
@@ -287,10 +294,7 @@ public final class ApiClient {
     }
 
     private static String trimSlash(String url) {
-        if (url == null || url.isBlank()) {
-            return "http://127.0.0.1:8787";
-        }
-        return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+        return EndpointDiscovery.trimSlash(url);
     }
 
     private static String url(String value) {

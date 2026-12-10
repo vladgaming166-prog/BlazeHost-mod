@@ -62,6 +62,12 @@ describe("BlazeHost backend", () => {
     return response.json() as { token: string; user: { id: string; username: string } };
   }
 
+  it("serves a public status page", async () => {
+    const response = await app.inject({ method: "GET", url: "/" });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toContain("Account server is online");
+  });
+
   it("rejects duplicate usernames and keeps passwords out of responses", async () => {
     await register("Alex");
     const duplicate = await app.inject({

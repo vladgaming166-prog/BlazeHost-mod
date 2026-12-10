@@ -78,7 +78,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const inviteTtlMs = options.inviteTtlMs ?? 5 * 60 * 1000;
   const usernameCooldown = options.usernameChangeCooldownMs ?? 7 * 24 * 60 * 60 * 1000;
   const events = new EventHub();
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: true });
   await app.register(cors, { origin: true });
   await app.register(websocket);
 
@@ -133,9 +133,65 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     };
   }
 
+  app.get("/", async (_request, reply) => {
+    reply.type("text/html; charset=utf-8").send(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title>BlazeHost</title>
+    <style>
+      :root { color-scheme: dark; }
+      body { margin:0; min-height:100vh; font-family:Georgia,"Times New Roman",serif; background:#1b1410; color:#f4e6c8; display:grid; place-items:center; }
+      main { width:min(520px, calc(100% - 32px)); border:2px solid #8a5a24; background:#2a1d14; padding:28px 24px; }
+      h1 { margin:0 0 8px; color:#7cfc7c; }
+      p { margin:0 0 12px; line-height:1.45; color:#d7c4a3; }
+      .ok { color:#9ae6a0; }
+      code { font-family:ui-monospace,Consolas,monospace; color:#ffe08a; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>BlazeHost</h1>
+      <p class="ok">Account server is online.</p>
+      <p>Create a BlazeHost username from the in-game Register button. This page is a status check for the Minecraft mod API.</p>
+      <p>Health: <code>/health</code></p>
+    </main>
+  </body>
+</html>`);
+  });
+
   app.get("/health", async () => ({ ok: true, service: "blazehost-backend" }));
 
+  const registerHits = new Map<string, number[]>();
+  function allowRegister(ip: string): boolean {
+    const now = Date.now();
+    const windowMs = 10 * 60 * 1000;
+    const hits = (registerHits.get(ip) ?? []).filter((time) => now - time < windowMs);
+    if (hits.length >= 8) {
+      registerHits.set(ip, hits);
+      return false;
+    }
+    hits.push(now);
+    registerHits.set(ip, hits);
+    return true;
+  }
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof z.ZodError) {
+      return reply.code(400).send({ code: "invalid_request", error: error.issues[0]?.message ?? "Invalid request" });
+    }
+    const status = typeof (error as { statusCode?: number }).statusCode === "number"
+      ? (error as { statusCode: number }).statusCode
+      : 500;
+    const message = status >= 500 ? "Internal error" : error.message;
+    return reply.code(status).send({ code: status >= 500 ? "error" : "error", error: message });
+  });
+
   app.post("/v1/auth/register", async (request, reply) => {
+    if (!allowRegister(request.ip)) {
+      return reply.code(429).send({ code: "rate_limited", error: "Too many accounts from this address. Try again later." });
+    }
     const body = registerSchema.parse(request.body);
     const usernameError = validateUsername(body.username);
     if (usernameError) {

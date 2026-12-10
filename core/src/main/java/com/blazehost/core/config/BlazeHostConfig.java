@@ -15,7 +15,7 @@ public final class BlazeHostConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     @SerializedName("apiBaseUrl")
-    public String apiBaseUrl = "http://127.0.0.1:8787";
+    public String apiBaseUrl = "auto";
     @SerializedName("notifications")
     public boolean notifications = true;
     @SerializedName("notifyFriendOnline")
