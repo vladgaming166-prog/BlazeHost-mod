@@ -19,6 +19,12 @@ public final class JoinInfo {
     public int connectPort;
     @SerializedName("viaRelay")
     public boolean viaRelay;
+    @SerializedName("relayMode")
+    public String relayMode;
     @SerializedName("offlineUsername")
     public String offlineUsername;
+
+    public boolean usesWebSocketRelay() {
+        return "websocket".equalsIgnoreCase(relayMode) || (viaRelay && connectPort <= 0);
+    }
 }

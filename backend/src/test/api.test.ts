@@ -212,3 +212,51 @@ describe("BlazeHost backend", () => {
     expect(accepted.json().connectPort).toBe(25565);
   });
 });
+
+describe("BlazeHost websocket relay fallback", () => {
+  it("hosts over websocket when the TCP relay is down", async () => {
+    const db = await openDb();
+    await migrate(db);
+    const failingRelay = {
+      allocate: async () => {
+        throw new Error("relay down");
+      },
+      lookup: async () => null,
+      release: async () => undefined,
+    };
+    const app = await buildApp({
+      db,
+      relay: failingRelay as unknown as RelayAdmin,
+      relayPublicHost: "127.0.0.1",
+    });
+    const host = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: { username: "WsHost", password: "password123", accountKind: "offline" },
+    });
+    const guest = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: { username: "WsGuest", password: "password123", accountKind: "offline" },
+    });
+    const hosted = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/host",
+      headers: { authorization: `Bearer ${host.json().token}` },
+      payload: { visibility: "private", worldName: "WsWorld", mcVersion: "26.3", protocolVersion: 777 },
+    });
+    expect(hosted.statusCode).toBe(200);
+    expect(hosted.json().relay.mode).toBe("websocket");
+    const join = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/join",
+      headers: { authorization: `Bearer ${guest.json().token}` },
+      payload: { code: hosted.json().accessCode },
+    });
+    expect(join.statusCode).toBe(200);
+    expect(join.json().relayMode).toBe("websocket");
+    expect(join.json().connectHost).toBe("127.0.0.1");
+    await app.close();
+    await db.close();
+  });
+});

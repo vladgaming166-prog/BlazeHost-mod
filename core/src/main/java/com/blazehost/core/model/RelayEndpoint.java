@@ -3,6 +3,8 @@ package com.blazehost.core.model;
 import com.google.gson.annotations.SerializedName;
 
 public final class RelayEndpoint {
+    @SerializedName("mode")
+    public String mode;
     @SerializedName("controlHost")
     public String controlHost;
     @SerializedName("controlPort")
@@ -11,4 +13,8 @@ public final class RelayEndpoint {
     public String publicHost;
     @SerializedName("publicPort")
     public int publicPort;
+
+    public boolean websocket() {
+        return "websocket".equalsIgnoreCase(mode) || "ws".equalsIgnoreCase(controlHost) || "ws".equalsIgnoreCase(publicHost);
+    }
 }

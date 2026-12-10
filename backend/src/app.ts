@@ -14,11 +14,13 @@ import {
 } from "./crypto.js";
 import { EventHub } from "./events.js";
 import { RelayAdmin } from "./relay.js";
+import { WsRelay } from "./wsRelay.js";
 
 export interface AppOptions {
   db: Db;
   relay: RelayAdmin;
   relayPublicHost: string;
+  wsRelay?: WsRelay;
   inviteTtlMs?: number;
   usernameChangeCooldownMs?: number;
 }
@@ -78,6 +80,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const inviteTtlMs = options.inviteTtlMs ?? 5 * 60 * 1000;
   const usernameCooldown = options.usernameChangeCooldownMs ?? 7 * 24 * 60 * 60 * 1000;
   const events = new EventHub();
+  const wsRelay = options.wsRelay ?? new WsRelay();
   const app = Fastify({ logger: false, trustProxy: true });
   await app.register(cors, { origin: true });
   await app.register(websocket);
@@ -334,16 +337,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       ],
     );
     const sessionId = inserted.rows[0].id;
-    let allocation;
+    let allocation: { controlHost: string; controlPort: number };
+    let mode = "tcp";
     try {
       allocation = await options.relay.allocate(sessionId, hostToken, body.maxPlayers);
-    } catch (error) {
-      await options.db.query(`UPDATE host_sessions SET status = 'stopped', stopped_at = NOW() WHERE id = $1`, [sessionId]);
-      return reply.code(502).send({ code: "relay_failed", error: "Could not allocate a relay session." });
+    } catch {
+      mode = "websocket";
+      wsRelay.prepare(sessionId, hostToken);
+      allocation = { controlHost: "ws", controlPort: 0 };
     }
     await options.db.query(
-      `UPDATE host_sessions SET relay_control_host = $1, relay_control_port = $2, status = 'live', last_heartbeat_at = NOW() WHERE id = $3`,
-      [allocation.controlHost, allocation.controlPort, sessionId],
+      `UPDATE host_sessions SET relay_control_host = $1, relay_control_port = $2, relay_public_host = $3, relay_public_port = $4, status = 'live', last_heartbeat_at = NOW() WHERE id = $5`,
+      [
+        allocation.controlHost,
+        allocation.controlPort,
+        mode === "websocket" ? "ws" : options.relayPublicHost,
+        mode === "websocket" ? 1 : 0,
+        sessionId,
+      ],
     );
     events.send(user.id, "hosting_started", { sessionId, visibility: body.visibility });
     return {
@@ -364,10 +375,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       status: "live",
       hostRelayToken: hostToken,
       relay: {
+        mode,
         controlHost: allocation.controlHost,
         controlPort: allocation.controlPort,
-        publicHost: options.relayPublicHost,
-        publicPort: 0,
+        publicHost: mode === "websocket" ? "ws" : options.relayPublicHost,
+        publicPort: mode === "websocket" ? 1 : 0,
       },
     };
   });
@@ -431,6 +443,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return reply.code(404).send({ code: "not_found", error: "Hosting session not found." });
     }
     await options.db.query(`UPDATE host_sessions SET status = 'stopped', stopped_at = NOW() WHERE id = $1`, [id]);
+    wsRelay.release(id);
     await options.relay.release(id);
     events.send(user.id, "hosting_stopped", { sessionId: id });
     return { ok: true };
@@ -500,6 +513,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const { id } = request.params as { id: string };
     const started = Date.now();
     const lookup = await options.relay.lookup(id);
+    if (wsRelay.isLive(id)) {
+      return { pingMs: Math.max(1, Date.now() - started) };
+    }
     if (!lookup?.live) {
       return { pingMs: -1 };
     }
@@ -557,9 +573,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return reply.code(403).send({ code: "blocked", error: "You cannot join this world." });
     }
     const lookup = await options.relay.lookup(session.id);
-    const connectHost = lookup?.publicHost || session.relay_public_host;
-    const connectPort = lookup?.publicPort || session.relay_public_port;
-    if (!connectHost || !connectPort) {
+    const wsMode = session.relay_control_host === "ws" || session.relay_public_host === "ws";
+    const connectHost = wsMode ? "127.0.0.1" : lookup?.publicHost || session.relay_public_host;
+    const connectPort = wsMode ? 0 : lookup?.publicPort || session.relay_public_port;
+    if (!wsMode && (!connectHost || !connectPort)) {
       return reply.code(409).send({ code: "host_starting", error: "The host is still opening the world. Try again in a moment." });
     }
     await options.db.query(
@@ -576,6 +593,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       connectHost,
       connectPort,
       viaRelay: true,
+      relayMode: wsMode ? "websocket" : "tcp",
       offlineUsername: user.username,
     };
   });
@@ -838,6 +856,45 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
     }
     return { ok: true };
+  });
+
+  app.get("/v1/relay", { websocket: true }, async (socket, request) => {
+    const query = request.query as { role?: string; session?: string; token?: string; conn?: string };
+    const session = query.session ?? "";
+    const token = query.token ?? "";
+    const role = query.role ?? "";
+    if (!session || !token || !role) {
+      socket.close();
+      return;
+    }
+    if (role === "host") {
+      if (!wsRelay.attachHost(session, token, socket)) {
+        socket.close();
+      }
+      return;
+    }
+    if (role === "data") {
+      if (!wsRelay.attachData(session, token, query.conn ?? "", socket)) {
+        socket.close();
+      }
+      return;
+    }
+    if (role === "guest") {
+      try {
+        const user = await authenticate(request);
+        const grant = await options.db.query(
+          `SELECT 1 FROM join_grants WHERE session_id = $1 AND user_id = $2 AND expires_at > NOW()`,
+          [session, user.id],
+        );
+        if (!grant.rows.length || !wsRelay.attachGuest(session, socket)) {
+          socket.close();
+        }
+      } catch {
+        socket.close();
+      }
+      return;
+    }
+    socket.close();
   });
 
   app.get("/v1/ws", { websocket: true }, async (socket, request) => {

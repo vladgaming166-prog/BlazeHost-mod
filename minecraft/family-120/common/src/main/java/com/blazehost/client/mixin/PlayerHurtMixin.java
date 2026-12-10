@@ -10,15 +10,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ServerPlayer.class)
 public class PlayerHurtMixin {
-    @Inject(method = "hurtServer", at = @At("HEAD"), cancellable = true)
-    private void blazehost$cancelDamage(CallbackInfoReturnable<Boolean> cir) {
-        if (BlazeHostRuntime.get() != null && !BlazeHostRuntime.get().bridge().isPlayerDamageAllowed()) {
-            cir.setReturnValue(false);
-        }
-    }
-
-    @Inject(method = "hurtServer", at = @At("HEAD"), cancellable = true)
-    private void blazehost$cancelDamageSource(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
+    @Inject(method = "hurt", at = @At("HEAD"), cancellable = true)
+    private void blazehost$cancelDamage(DamageSource source, float amount, CallbackInfoReturnable<Boolean> cir) {
         if (BlazeHostRuntime.get() != null && !BlazeHostRuntime.get().bridge().isPlayerDamageAllowed()) {
             cir.setReturnValue(false);
         }

@@ -31,7 +31,7 @@ public class BlazeHostFriendsScreen extends Screen {
         long accepted = friends.stream().filter(f -> "accepted".equals(f.status)).count();
         this.addRenderableWidget(Widgets.subtitle(this, this.font, 26, accepted + " friends"));
         this.addBox = new EditBox(this.font, cx - 154, 42, 140, 20, Component.literal("Add friend"));
-        this.addBox.setHint(Component.literal("Add username"));
+        this.addBox.setHint(Component.literal("BlazeHost username"));
         this.addRenderableWidget(this.addBox);
         this.addRenderableWidget(Widgets.button(cx - 10, 42, 60, 20, "Add", b -> addFriend()));
         this.search = new EditBox(this.font, cx + 54, 42, 100, 20, Component.literal("Search"));
@@ -72,7 +72,7 @@ public class BlazeHostFriendsScreen extends Screen {
 
     private void addFriend() {
         String username = this.addBox.getValue().trim();
-        act(() -> BlazeHostClient.get().api().requestFriend(username));
+        act(() -> BlazeHostClient.get().addFriend(username));
     }
 
     private void act(Runnable action) {

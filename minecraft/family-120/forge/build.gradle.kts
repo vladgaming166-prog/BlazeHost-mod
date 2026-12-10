@@ -1,5 +1,5 @@
 plugins {
-    id("dev.architectury.loom") version "1.7.4"
+    id("dev.architectury.loom") version "1.11.454"
     java
 }
 
@@ -15,7 +15,7 @@ loom {
 dependencies {
     minecraft("com.mojang:minecraft:1.20.1")
     mappings(loom.officialMojangMappings())
-    forge("net.minecraftforge:forge:1.20.1-47.3.0")
+    add("forge", "net.minecraftforge:forge:1.20.1-47.3.0")
     implementation(project(":core"))
     include(project(":core"))
 }

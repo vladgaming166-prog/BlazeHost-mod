@@ -14,7 +14,10 @@ import com.blazehost.core.model.JoinInfo;
 import com.blazehost.core.model.PublicSession;
 import com.blazehost.core.model.UserProfile;
 import com.blazehost.core.model.Visibility;
+import com.blazehost.core.net.GuestLocalBridge;
 import com.blazehost.core.net.HostRelayTunnel;
+import com.blazehost.core.net.HostWsTunnel;
+import com.blazehost.core.net.WsUrls;
 import com.blazehost.core.util.AccessCodes;
 import com.blazehost.core.util.Usernames;
 import com.google.gson.JsonObject;
@@ -47,7 +50,8 @@ public final class BlazeHostClient {
 
     private volatile AuthSession auth;
     private volatile HostSession hosting;
-    private volatile HostRelayTunnel tunnel;
+    private volatile AutoCloseable tunnel;
+    private volatile boolean tunnelRunning;
     private volatile IntSupplier localGamePort = () -> -1;
 
     public static synchronized BlazeHostClient initialize(Path configPath) {
@@ -108,7 +112,7 @@ public final class BlazeHostClient {
     }
 
     public boolean isHosting() {
-        return hosting != null && tunnel != null && tunnel.isRunning();
+        return hosting != null && tunnel != null && tunnelRunning;
     }
 
     public void setLocalGamePort(IntSupplier localGamePort) {
@@ -182,14 +186,25 @@ public final class BlazeHostClient {
         HostSession session = api().startHosting(settings);
         hosting = session;
         try {
-            tunnel = new HostRelayTunnel(session.relay, session.id, session.hostRelayToken, localGamePort);
-            tunnel.start();
+            if (session.relay != null && session.relay.websocket()) {
+                HostWsTunnel ws = new HostWsTunnel(WsUrls.relay(api().getBaseUrl()), session.id, session.hostRelayToken, localGamePort);
+                ws.start();
+                tunnel = ws;
+                tunnelRunning = true;
+            } else {
+                HostRelayTunnel tcp = new HostRelayTunnel(session.relay, session.id, session.hostRelayToken, localGamePort);
+                tcp.start();
+                tunnel = tcp;
+                tunnelRunning = tcp.isRunning();
+            }
         } catch (IOException e) {
             try {
                 api().stopHosting(session.id);
             } catch (ApiException ignored) {
             }
             hosting = null;
+            tunnel = null;
+            tunnelRunning = false;
             throw new ApiException(502, "relay_failed", "Could not open the BlazeHost relay: " + e.getMessage());
         }
         String code = session.accessCode == null ? "------" : session.accessCode;
@@ -261,11 +276,39 @@ public final class BlazeHostClient {
         if (!AccessCodes.isValid(normalized)) {
             normalized = code.trim().toUpperCase();
         }
-        return api().joinByCode(normalized);
+        return openJoin(api().joinByCode(normalized));
     }
 
     public JoinInfo joinPublic(String sessionId) {
-        return api().joinSession(sessionId);
+        return openJoin(api().joinSession(sessionId));
+    }
+
+    public JoinInfo openJoin(JoinInfo info) {
+        if (info == null) {
+            throw new ApiException(404, "not_found", "That world is no longer hosted.");
+        }
+        if (info.usesWebSocketRelay()) {
+            try {
+                GuestLocalBridge bridge = new GuestLocalBridge(WsUrls.relay(api().getBaseUrl()), info.sessionId, api().getBearerToken());
+                int port = bridge.start();
+                info.connectHost = "127.0.0.1";
+                info.connectPort = port;
+            } catch (IOException e) {
+                throw new ApiException(502, "relay_failed", "Could not open a local join tunnel: " + e.getMessage());
+            }
+        }
+        if (info.connectHost == null || info.connectHost.isBlank() || info.connectPort <= 0) {
+            throw new ApiException(409, "host_starting", "The host is still opening the world. Try again in a moment.");
+        }
+        return info;
+    }
+
+    public FriendEntry addFriend(String username) {
+        String error = Usernames.validate(username);
+        if (error != null) {
+            throw new ApiException(400, "invalid_username", error);
+        }
+        return api().requestFriend(username.trim());
     }
 
     public List<FriendEntry> friends() {
@@ -292,7 +335,7 @@ public final class BlazeHostClient {
     }
 
     public JoinInfo acceptInvite(String id) {
-        return api().acceptInvite(id);
+        return openJoin(api().acceptInvite(id));
     }
 
     public ExecutorService executor() {
@@ -323,10 +366,14 @@ public final class BlazeHostClient {
     }
 
     private void stopHostingQuietly() {
-        HostRelayTunnel currentTunnel = tunnel;
+        AutoCloseable currentTunnel = tunnel;
         tunnel = null;
+        tunnelRunning = false;
         if (currentTunnel != null) {
-            currentTunnel.close();
+            try {
+                currentTunnel.close();
+            } catch (Exception ignored) {
+            }
         }
         HostSession current = hosting;
         hosting = null;
