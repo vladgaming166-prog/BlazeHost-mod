@@ -547,3 +547,181 @@ describe("BlazeHost auth hardening", () => {
     await db.close();
   });
 });
+
+describe("BlazeHost social and cloud", () => {
+  let db: Db;
+  let app: FastifyInstance;
+
+  beforeEach(async () => {
+    db = await openDb();
+    await migrate(db);
+    app = await buildApp({
+      db,
+      relay: new MemoryRelay() as unknown as RelayAdmin,
+      relayPublicHost: "127.0.0.1",
+    });
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await db.close();
+  });
+
+  async function register(username: string) {
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: { username, password: "password123", accountKind: "offline" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(JSON.stringify(response.json())).not.toContain("password123");
+    expect(String(response.json().user && "password_hash" in response.json().user)).not.toBe("true");
+    return response.json() as { token: string; user: { username: string } };
+  }
+
+  it("stores hashed passwords as argon2id", async () => {
+    await register("HashCheck");
+    const row = await db.query<{ password_hash: string; password_salt: string }>(
+      `SELECT password_hash, password_salt FROM users WHERE username_normalized = 'hashcheck'`,
+    );
+    expect(row.rows[0].password_hash.startsWith("$argon2")).toBe(true);
+    expect(row.rows[0].password_salt).toBe("argon2id");
+  });
+
+  it("searches users, messages friends, and hides blocked players", async () => {
+    const a = await register("ChatAlpha");
+    const b = await register("ChatBravo");
+    const search = await app.inject({
+      method: "GET",
+      url: "/v1/users/search?q=brav",
+      headers: { authorization: `Bearer ${a.token}` },
+    });
+    expect(search.statusCode).toBe(200);
+    expect(search.json().users[0].username).toBe("ChatBravo");
+
+    const dmDenied = await app.inject({
+      method: "POST",
+      url: "/v1/messages",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: { username: "ChatBravo", body: "hello" },
+    });
+    expect(dmDenied.statusCode).toBe(403);
+
+    const requestFriend = await app.inject({
+      method: "POST",
+      url: "/v1/friends/request",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: { username: "ChatBravo" },
+    });
+    await app.inject({
+      method: "POST",
+      url: `/v1/friends/${requestFriend.json().id}/accept`,
+      headers: { authorization: `Bearer ${b.token}` },
+    });
+    const sent = await app.inject({
+      method: "POST",
+      url: "/v1/messages",
+      headers: { authorization: `Bearer ${a.token}` },
+      payload: { username: "ChatBravo", body: "hello there" },
+    });
+    expect(sent.statusCode).toBe(200);
+    const inbox = await app.inject({
+      method: "GET",
+      url: "/v1/messages?username=ChatAlpha",
+      headers: { authorization: `Bearer ${b.token}` },
+    });
+    expect(inbox.json().messages[0].body).toBe("hello there");
+    const unread = await app.inject({
+      method: "GET",
+      url: "/v1/unread",
+      headers: { authorization: `Bearer ${b.token}` },
+    });
+    expect(unread.json().unread).toBe(0);
+  });
+
+  it("invites a friend to a hosted session instead of a LAN address", async () => {
+    const host = await register("HostSocial");
+    const guest = await register("GuestSocial");
+    const requestFriend = await app.inject({
+      method: "POST",
+      url: "/v1/friends/request",
+      headers: { authorization: `Bearer ${host.token}` },
+      payload: { username: "GuestSocial" },
+    });
+    await app.inject({
+      method: "POST",
+      url: `/v1/friends/${requestFriend.json().id}/accept`,
+      headers: { authorization: `Bearer ${guest.token}` },
+    });
+    const hosted = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/host",
+      headers: { authorization: `Bearer ${host.token}` },
+      payload: { visibility: "private", worldName: "Party", mcVersion: "26.3", protocolVersion: 777 },
+    });
+    expect(hosted.statusCode).toBe(200);
+    const invite = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${host.token}` },
+      payload: { username: "GuestSocial", sessionId: hosted.json().id, serverName: "Party" },
+    });
+    expect(invite.statusCode).toBe(200);
+    expect(invite.json().inviteKind).toBe("session");
+    const dup = await app.inject({
+      method: "POST",
+      url: "/v1/invites",
+      headers: { authorization: `Bearer ${host.token}` },
+      payload: { username: "GuestSocial", sessionId: hosted.json().id, serverName: "Party" },
+    });
+    expect(dup.statusCode).toBe(409);
+    const accepted = await app.inject({
+      method: "POST",
+      url: `/v1/invites/${invite.json().id}/accept`,
+      headers: { authorization: `Bearer ${guest.token}` },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json().viaRelay).toBe(true);
+    expect(accepted.json().sessionId).toBe(hosted.json().id);
+  });
+
+  it("does not pretend cloud servers exist without a hosting node", async () => {
+    const user = await register("CloudOwner");
+    const status = await app.inject({ method: "GET", url: "/v1/cloud/status" });
+    expect(status.statusCode).toBe(200);
+    expect(status.json().available).toBe(false);
+    expect(status.json().requiresClientMod).toBe(false);
+    const created = await app.inject({
+      method: "POST",
+      url: "/v1/cloud/servers",
+      headers: { authorization: `Bearer ${user.token}` },
+      payload: {
+        name: "Survival",
+        software: "paper",
+        mcVersion: "26.3",
+        visibility: "public",
+      },
+    });
+    expect(created.statusCode).toBe(501);
+    expect(created.json().code).toBe("provisioning_unavailable");
+    expect(created.json().hostname).toBeUndefined();
+  });
+
+  it("persists privacy settings", async () => {
+    const user = await register("PrivateOne");
+    const patched = await app.inject({
+      method: "PATCH",
+      url: "/v1/me/settings",
+      headers: { authorization: `Bearer ${user.token}` },
+      payload: { onlineVisible: false, allowInvites: false },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(patched.json().onlineVisible).toBe(false);
+    const loaded = await app.inject({
+      method: "GET",
+      url: "/v1/me/settings",
+      headers: { authorization: `Bearer ${user.token}` },
+    });
+    expect(loaded.json().allowInvites).toBe(false);
+  });
+});

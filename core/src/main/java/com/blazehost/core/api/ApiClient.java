@@ -1,7 +1,12 @@
 package com.blazehost.core.api;
 
 import com.blazehost.core.model.AccountKind;
+import com.blazehost.core.model.AccountSettings;
 import com.blazehost.core.model.AuthSession;
+import com.blazehost.core.model.ChatMessage;
+import com.blazehost.core.model.CloudServer;
+import com.blazehost.core.model.CloudStatus;
+import com.blazehost.core.model.Conversation;
 import com.blazehost.core.model.FriendEntry;
 import com.blazehost.core.model.HostSession;
 import com.blazehost.core.model.HostSettings;
@@ -210,6 +215,131 @@ public final class ApiClient {
             body.addProperty("serverName", serverName);
         }
         return GSON.fromJson(request("POST", "/v1/invites", body, true), Invite.class);
+    }
+
+    public Invite createSessionInvite(String username, String sessionId, String serverName) {
+        JsonObject body = new JsonObject();
+        body.addProperty("username", username);
+        body.addProperty("sessionId", sessionId);
+        if (serverName != null) {
+            body.addProperty("serverName", serverName);
+        }
+        return GSON.fromJson(request("POST", "/v1/invites", body, true), Invite.class);
+    }
+
+    public List<FriendEntry> searchUsers(String query) {
+        JsonObject json = request("GET", "/v1/users/search?q=" + url(query == null ? "" : query), null, true);
+        List<FriendEntry> users = new ArrayList<>();
+        JsonArray array = json.getAsJsonArray("users");
+        if (array != null) {
+            for (JsonElement el : array) {
+                users.add(GSON.fromJson(el, FriendEntry.class));
+            }
+        }
+        return users;
+    }
+
+    public UserProfile profile(String username) {
+        return GSON.fromJson(request("GET", "/v1/users/" + url(username), null, true), UserProfile.class);
+    }
+
+    public AccountSettings settings() {
+        return GSON.fromJson(request("GET", "/v1/me/settings", null, true), AccountSettings.class);
+    }
+
+    public AccountSettings updateSettings(AccountSettings settings) {
+        return GSON.fromJson(request("PATCH", "/v1/me/settings", GSON.toJsonTree(settings).getAsJsonObject(), true), AccountSettings.class);
+    }
+
+    public List<FriendEntry> blockedUsers() {
+        JsonObject json = request("GET", "/v1/blocks", null, true);
+        List<FriendEntry> blocked = new ArrayList<>();
+        JsonArray array = json.getAsJsonArray("blocked");
+        if (array != null) {
+            for (JsonElement el : array) {
+                blocked.add(GSON.fromJson(el, FriendEntry.class));
+            }
+        }
+        return blocked;
+    }
+
+    public void unblockUser(String username) {
+        request("DELETE", "/v1/blocks/" + url(username), null, true);
+    }
+
+    public List<Conversation> conversations() {
+        JsonObject json = request("GET", "/v1/messages/conversations", null, true);
+        List<Conversation> conversations = new ArrayList<>();
+        JsonArray array = json.getAsJsonArray("conversations");
+        if (array != null) {
+            for (JsonElement el : array) {
+                conversations.add(GSON.fromJson(el, Conversation.class));
+            }
+        }
+        return conversations;
+    }
+
+    public List<ChatMessage> messages(String username) {
+        JsonObject json = request("GET", "/v1/messages?username=" + url(username), null, true);
+        List<ChatMessage> messages = new ArrayList<>();
+        JsonArray array = json.getAsJsonArray("messages");
+        if (array != null) {
+            for (JsonElement el : array) {
+                messages.add(GSON.fromJson(el, ChatMessage.class));
+            }
+        }
+        return messages;
+    }
+
+    public ChatMessage sendMessage(String username, String bodyText) {
+        JsonObject body = new JsonObject();
+        body.addProperty("username", username);
+        body.addProperty("body", bodyText);
+        return GSON.fromJson(request("POST", "/v1/messages", body, true), ChatMessage.class);
+    }
+
+    public int unreadCount() {
+        JsonObject json = request("GET", "/v1/unread", null, true);
+        return json.has("unread") ? json.get("unread").getAsInt() : 0;
+    }
+
+    public void presence(String status, String location, String mcVersion, String activity, boolean hosting, String hostSessionId) {
+        JsonObject body = new JsonObject();
+        body.addProperty("status", status);
+        if (location != null) {
+            body.addProperty("location", location);
+        }
+        if (mcVersion != null) {
+            body.addProperty("mcVersion", mcVersion);
+        }
+        if (activity != null) {
+            body.addProperty("activity", activity);
+        }
+        body.addProperty("hosting", hosting);
+        if (hostSessionId != null) {
+            body.addProperty("hostSessionId", hostSessionId);
+        }
+        request("POST", "/v1/presence", body, true);
+    }
+
+    public CloudStatus cloudStatus() {
+        return GSON.fromJson(request("GET", "/v1/cloud/status", null, false), CloudStatus.class);
+    }
+
+    public List<CloudServer> cloudServers() {
+        JsonObject json = request("GET", "/v1/cloud/servers", null, true);
+        List<CloudServer> servers = new ArrayList<>();
+        JsonArray array = json.getAsJsonArray("servers");
+        if (array != null) {
+            for (JsonElement el : array) {
+                servers.add(GSON.fromJson(el, CloudServer.class));
+            }
+        }
+        return servers;
+    }
+
+    public CloudServer createCloudServer(JsonObject body) {
+        return GSON.fromJson(request("POST", "/v1/cloud/servers", body, true), CloudServer.class);
     }
 
     public JoinInfo acceptInvite(String id) {

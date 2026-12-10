@@ -21,4 +21,20 @@ public final class UserProfile {
     public String usernameChangedAt;
     @SerializedName("friendCount")
     public int friendCount;
+    @SerializedName("isSelf")
+    public boolean isSelf;
+    @SerializedName("isFriend")
+    public boolean isFriend;
+    @SerializedName("online")
+    public boolean online;
+    @SerializedName("location")
+    public String location;
+    @SerializedName("mcVersion")
+    public String mcVersion;
+    @SerializedName("activity")
+    public String activity;
+    @SerializedName("hosting")
+    public boolean hosting;
+    @SerializedName("hostSessionId")
+    public String hostSessionId;
 }

@@ -15,6 +15,10 @@ public final class Invite {
     public int serverPort;
     @SerializedName("serverName")
     public String serverName;
+    @SerializedName("sessionId")
+    public String sessionId;
+    @SerializedName("inviteKind")
+    public String inviteKind;
     @SerializedName("status")
     public String status;
     @SerializedName("expiresAt")

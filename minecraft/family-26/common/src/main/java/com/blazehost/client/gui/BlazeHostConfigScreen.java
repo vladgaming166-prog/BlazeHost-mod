@@ -28,6 +28,12 @@ public class BlazeHostConfigScreen extends Screen {
         this.addRenderableWidget(CycleButton.onOffBuilder(config.notifications)
                 .create(cx - 150, y, 300, 20, Component.literal("Notifications"), (b, v) -> config.notifications = v));
         y += 24;
+        this.addRenderableWidget(CycleButton.onOffBuilder(config.notifyMessages)
+                .create(cx - 150, y, 300, 20, Component.literal("Message notifications"), (b, v) -> config.notifyMessages = v));
+        y += 24;
+        this.addRenderableWidget(CycleButton.onOffBuilder(config.notifyInvites)
+                .create(cx - 150, y, 300, 20, Component.literal("Invitation notifications"), (b, v) -> config.notifyInvites = v));
+        y += 24;
         this.addRenderableWidget(CycleButton.onOffBuilder(config.autoAcceptInvitesFromFriends)
                 .create(cx - 150, y, 300, 20, Component.literal("Auto-accept friend invites"), (b, v) -> config.autoAcceptInvitesFromFriends = v));
         y += 24;

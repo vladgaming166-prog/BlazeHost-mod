@@ -20,6 +20,10 @@ final class Widgets {
         return new StringWidget(screen.width / 2 - 150, y, 300, 12, Component.literal(value).withStyle(ChatFormatting.GRAY), font);
     }
 
+    static StringWidget label(Font font, int x, int y, int w, String value) {
+        return new StringWidget(x, y, w, 20, Component.literal(value), font);
+    }
+
     static Button button(int x, int y, int w, int h, String label, Button.OnPress press) {
         return Button.builder(Component.literal(label), press).bounds(x, y, w, h).build();
     }

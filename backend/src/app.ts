@@ -15,6 +15,8 @@ import { EventHub } from "./events.js";
 import { LANDING_HTML } from "./landing.js";
 import { RelayAdmin } from "./relay.js";
 import { WsRelay } from "./wsRelay.js";
+import { registerSocial } from "./social.js";
+import { registerCloud } from "./cloud.js";
 
 export interface AppOptions {
   db: Db;
@@ -479,6 +481,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return reply.code(404).send({ code: "not_found", error: "Hosting session not found." });
     }
     await options.db.query(`UPDATE host_sessions SET status = 'stopped', stopped_at = NOW() WHERE id = $1`, [id]);
+    await options.db.query(
+      `UPDATE invites SET status = 'expired' WHERE session_id = $1 AND status = 'pending'`,
+      [id],
+    );
     wsRelay.release(id);
     await options.relay.release(id);
     events.send(user.id, "hosting_stopped", { sessionId: id });
@@ -597,10 +603,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
       const candidate = sessionRow.rows[0];
       if (candidate.visibility !== "public" && candidate.host_user_id !== user.id) {
-        return reply.code(403).send({
-          code: "private_world",
-          error: "This world is private. Ask the host for an access code.",
-        });
+        const friends = await acceptedFriendIds(user.id);
+        if (!friends.has(candidate.host_user_id)) {
+          return reply.code(403).send({
+            code: "private_world",
+            error: "This world is private. Ask the host for an access code.",
+          });
+        }
       }
     } else {
       return reply.code(400).send({ code: "bad_request", error: "Provide a code or session id." });
@@ -625,41 +634,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (blocked.rows.length) {
       return reply.code(403).send({ code: "blocked", error: "You cannot join this world." });
     }
-    const storedWs = session.relay_control_host === "ws" || session.relay_public_host === "ws";
-    let lookup: { live: boolean; publicHost?: string; publicPort?: number } | null = null;
-    if (!storedWs) {
-      try {
-        lookup = await options.relay.lookup(session.id);
-      } catch {
-        lookup = null;
-      }
-    }
-    const tcpHost = lookup?.publicHost || session.relay_public_host;
-    const tcpPort = Number(lookup?.publicPort ?? session.relay_public_port ?? 0);
-    const wsMode = storedWs || !tcpHost || tcpHost === "ws" || !Number.isFinite(tcpPort) || tcpPort <= 0;
-    const connectHost = wsMode ? "127.0.0.1" : tcpHost;
-    const connectPort = wsMode ? 0 : tcpPort;
-    try {
-      await options.db.query(
-        `INSERT INTO join_grants (session_id, user_id, username, expires_at) VALUES ($1,$2,$3, NOW() + INTERVAL '10 minutes')`,
-        [String(session.id), String(user.id), user.username],
-      );
-    } catch {
-      /* grant is best-effort; the guest still needs join info */
-    }
-    events.send(session.host_user_id, "player_joining", { username: user.username });
-    return {
-      sessionId: session.id,
-      hostUsername: session.host_username,
-      worldName: session.world_name,
-      mcVersion: session.mc_version,
-      protocolVersion: session.protocol_version,
-      connectHost,
-      connectPort,
-      viaRelay: true,
-      relayMode: wsMode ? "websocket" : "tcp",
-      offlineUsername: user.username,
-    };
+    return grantJoin(user, session);
   });
 
   app.get("/v1/friends", async (request) => {
@@ -670,12 +645,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
               CASE WHEN f.requester_id = $1 THEN a.id ELSE r.id END AS other_id,
               CASE WHEN f.requester_id = $1 THEN a.account_kind ELSE r.account_kind END AS account_kind,
               (f.addressee_id = $1 AND f.status = 'pending') AS incoming,
-              COALESCE(p.status, 'offline') AS presence_status,
-              p.location
+              CASE WHEN COALESCE(s.online_visible, TRUE) THEN COALESCE(p.status, 'offline') ELSE 'offline' END AS presence_status,
+              CASE WHEN COALESCE(s.online_visible, TRUE) THEN p.location ELSE NULL END AS location,
+              CASE WHEN COALESCE(s.online_visible, TRUE) THEN p.mc_version ELSE NULL END AS mc_version,
+              CASE WHEN COALESCE(s.online_visible, TRUE) THEN p.activity ELSE NULL END AS activity,
+              CASE WHEN COALESCE(s.online_visible, TRUE) THEN COALESCE(p.hosting, FALSE) ELSE FALSE END AS hosting,
+              CASE WHEN COALESCE(s.online_visible, TRUE) THEN p.host_session_id ELSE NULL END AS host_session_id
        FROM friendships f
        JOIN users r ON r.id = f.requester_id
        JOIN users a ON a.id = f.addressee_id
        LEFT JOIN presence p ON p.user_id = CASE WHEN f.requester_id = $1 THEN a.id ELSE r.id END
+       LEFT JOIN user_settings s ON s.user_id = CASE WHEN f.requester_id = $1 THEN a.id ELSE r.id END
        WHERE f.requester_id = $1 OR f.addressee_id = $1
        ORDER BY f.created_at DESC`,
       [user.id],
@@ -688,6 +668,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         incoming: row.incoming,
         online: row.presence_status === "online",
         location: row.location,
+        mcVersion: row.mc_version,
+        activity: row.activity,
+        hosting: truthy(row.hosting),
+        hostSessionId: row.host_session_id,
         accountKind: row.account_kind,
       })),
     };
@@ -708,6 +692,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const other = target.rows[0];
     if (other.id === user.id) {
       return reply.code(400).send({ code: "invalid", error: "You cannot add yourself." });
+    }
+    const targetSettings = await options.db.query<{ allow_friend_requests: boolean }>(
+      `SELECT allow_friend_requests FROM user_settings WHERE user_id = $1`,
+      [other.id],
+    );
+    if (targetSettings.rows[0] && targetSettings.rows[0].allow_friend_requests === false) {
+      return reply.code(403).send({ code: "privacy", error: "That player is not accepting friend requests." });
     }
     const blocked = await options.db.query(`SELECT 1 FROM blocks WHERE blocker_id = $1 AND blocked_id = $2`, [
       other.id,
@@ -820,9 +811,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         id: row.id,
         fromUsername: row.from_username,
         toUsername: row.to_username,
-        serverAddress: row.to_user_id === user.id || row.from_user_id === user.id ? row.server_address : undefined,
+        serverAddress: row.invite_kind === "session" ? undefined : row.server_address,
         serverPort: row.server_port,
         serverName: row.server_name,
+        sessionId: row.session_id,
+        inviteKind: row.invite_kind ?? "address",
         status: row.status,
         expiresAt: row.expires_at,
         createdAt: row.created_at,
@@ -835,17 +828,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const body = z
       .object({
         username: z.string(),
-        serverAddress: z.string().min(1).max(255),
-        serverPort: z.number().int().min(1).max(65535),
+        serverAddress: z.string().min(1).max(255).optional(),
+        serverPort: z.number().int().min(1).max(65535).optional(),
         serverName: z.string().max(64).optional(),
+        sessionId: z.string().uuid().optional(),
+        ttlSeconds: z.number().int().min(30).max(3600).optional(),
       })
       .parse(request.body);
-    if (isPrivateAddress(body.serverAddress.split(":")[0])) {
-      return reply.code(400).send({
-        code: "private_address",
-        error: "That server address is a private/LAN address, so your friend cannot use it over the internet.",
-      });
-    }
     const target = await options.db.query<{ id: string; username: string }>(
       `SELECT id, username FROM users WHERE username_normalized = $1`,
       [normalizeUsername(body.username)],
@@ -857,25 +846,75 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (!friends.has(target.rows[0].id)) {
       return reply.code(403).send({ code: "not_friends", error: "You can only invite accepted friends." });
     }
+    const privacy = await options.db.query<{ allow_invites: boolean }>(
+      `SELECT allow_invites FROM user_settings WHERE user_id = $1`,
+      [target.rows[0].id],
+    );
+    if (privacy.rows[0] && privacy.rows[0].allow_invites === false) {
+      return reply.code(403).send({ code: "privacy", error: "That player is not accepting world invitations." });
+    }
+    let serverAddress = body.serverAddress ?? "";
+    let serverPort = body.serverPort ?? 0;
+    let sessionId = body.sessionId ?? null;
+    let inviteKind = "address";
+    let serverName = body.serverName ?? serverAddress;
+    if (sessionId) {
+      const hosted = await options.db.query<SessionRow>(
+        `SELECT s.*, u.username AS host_username FROM host_sessions s JOIN users u ON u.id = s.host_user_id
+         WHERE s.id = $1 AND s.host_user_id = $2 AND s.status IN ('starting','live')`,
+        [sessionId, user.id],
+      );
+      if (!hosted.rows.length) {
+        return reply.code(409).send({ code: "not_hosting", error: "You are not hosting that world anymore." });
+      }
+      inviteKind = "session";
+      serverAddress = "blazehost-session";
+      serverPort = 0;
+      serverName = body.serverName ?? hosted.rows[0].world_name;
+    } else {
+      if (!serverAddress || !serverPort) {
+        return reply.code(400).send({ code: "bad_request", error: "Provide a live BlazeHost session or a public server address." });
+      }
+      if (isPrivateAddress(serverAddress.split(":")[0])) {
+        return reply.code(400).send({
+          code: "private_address",
+          error: "That server address is a private/LAN address, so your friend cannot use it over the internet. Host with BlazeHost and invite from inside the world instead.",
+        });
+      }
+    }
+    const ttlSec = body.ttlSeconds ?? Math.max(30, Math.round(inviteTtlMs / 1000));
+    const duplicate = await options.db.query<{ id: string }>(
+      `SELECT id FROM invites
+       WHERE from_user_id = $1 AND to_user_id = $2 AND status = 'pending' AND expires_at > NOW()
+         AND COALESCE(session_id::text, '') = COALESCE($3::text, '')
+         AND server_address = $4 AND server_port = $5`,
+      [user.id, target.rows[0].id, sessionId, serverAddress, serverPort],
+    );
+    if (duplicate.rows.length) {
+      return reply.code(409).send({ code: "duplicate_invite", error: "That friend already has a pending invitation to this world." });
+    }
     const inserted = await options.db.query<{ id: string; expires_at: Date | string; created_at: Date | string }>(
-      `INSERT INTO invites (from_user_id, to_user_id, server_address, server_port, server_name, expires_at)
-       VALUES ($1,$2,$3,$4,$5, NOW() + INTERVAL '5 minutes')
+      `INSERT INTO invites (from_user_id, to_user_id, server_address, server_port, server_name, session_id, invite_kind, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7, NOW() + ($8 * INTERVAL '1 second'))
        RETURNING id, expires_at, created_at`,
-      [user.id, target.rows[0].id, body.serverAddress, body.serverPort, body.serverName ?? null],
+      [user.id, target.rows[0].id, serverAddress, serverPort, serverName, sessionId, inviteKind, ttlSec],
     );
     const invite = inserted.rows[0];
     events.send(target.rows[0].id, "invite", {
       id: invite.id,
       from: user.username,
-      serverName: body.serverName ?? body.serverAddress,
+      serverName,
+      sessionId,
     });
     return {
       id: invite.id,
       fromUsername: user.username,
       toUsername: target.rows[0].username,
-      serverAddress: body.serverAddress,
-      serverPort: body.serverPort,
-      serverName: body.serverName,
+      serverAddress: inviteKind === "session" ? undefined : serverAddress,
+      serverPort: inviteKind === "session" ? 0 : serverPort,
+      serverName,
+      sessionId,
+      inviteKind,
       status: "pending",
       expiresAt: invite.expires_at,
       createdAt: invite.created_at,
@@ -898,6 +937,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
     await options.db.query(`UPDATE invites SET status = 'accepted' WHERE id = $1`, [id]);
     events.send(invite.from_user_id, "invite_accepted", { username: user.username, id });
+    if (invite.session_id) {
+      const sessionRow = await options.db.query<SessionRow>(
+        `SELECT s.*, u.username AS host_username FROM host_sessions s JOIN users u ON u.id = s.host_user_id
+         WHERE s.id = $1 AND s.status IN ('starting','live')`,
+        [invite.session_id],
+      );
+      if (!sessionRow.rows.length) {
+        return reply.code(410).send({
+          code: "world_unavailable",
+          error: "That world is no longer hosted.",
+        });
+      }
+      return grantJoin(user, sessionRow.rows[0]);
+    }
+    if (!invite.server_address || isPrivateAddress(invite.server_address.split(":")[0])) {
+      return reply.code(410).send({
+        code: "world_unavailable",
+        error: "That world is no longer available.",
+      });
+    }
     return {
       sessionId: null,
       hostUsername: invite.from_username,
@@ -920,12 +979,37 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post("/v1/presence", async (request) => {
     const user = await authenticate(request);
-    const body = z.object({ status: z.enum(["online", "offline"]), location: z.string().max(128).optional() }).parse(request.body);
+    const body = z
+      .object({
+        status: z.enum(["online", "offline"]),
+        location: z.string().max(128).optional(),
+        mcVersion: z.string().max(32).optional(),
+        activity: z.string().max(64).optional(),
+        hosting: z.boolean().optional(),
+        hostSessionId: z.string().uuid().nullable().optional(),
+      })
+      .parse(request.body);
+    const settings = await options.db.query<{ online_visible: boolean }>(
+      `SELECT online_visible FROM user_settings WHERE user_id = $1`,
+      [user.id],
+    );
+    const visible = settings.rows[0]?.online_visible !== false;
+    const status = visible ? body.status : "offline";
     const previous = await options.db.query<{ status: string }>(`SELECT status FROM presence WHERE user_id = $1`, [user.id]);
     await options.db.query(
-      `INSERT INTO presence (user_id, status, location, last_seen_at) VALUES ($1,$2,$3,NOW())
-       ON CONFLICT (user_id) DO UPDATE SET status = $2, location = $3, last_seen_at = NOW()`,
-      [user.id, body.status, body.location ?? null],
+      `INSERT INTO presence (user_id, status, location, last_seen_at, mc_version, activity, hosting, host_session_id)
+       VALUES ($1,$2,$3,NOW(),$4,$5,$6,$7)
+       ON CONFLICT (user_id) DO UPDATE SET
+         status = $2, location = $3, last_seen_at = NOW(), mc_version = $4, activity = $5, hosting = $6, host_session_id = $7`,
+      [
+        user.id,
+        status,
+        visible ? body.location ?? null : null,
+        body.mcVersion ?? null,
+        body.activity ?? null,
+        body.hosting ?? false,
+        body.hostSessionId ?? null,
+      ],
     );
     const friends = await acceptedFriendIds(user.id);
     const type = previous.rows[0]?.status !== body.status
@@ -939,6 +1023,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
     }
     return { ok: true };
+  });
+
+  await registerSocial(app, {
+    db: options.db,
+    events,
+    authenticate,
+    acceptedFriendIds,
+    httpError,
+  });
+  await registerCloud(app, {
+    db: options.db,
+    events,
+    authenticate,
+    acceptedFriendIds,
   });
 
   if (!websockets) {
@@ -1016,7 +1114,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.get("/v1/ws", { websocket: true }, async (socket, request) => {
     keepWebsocket(request);
     try {
-      const user = await authenticate(request);
+      const user = await authenticate(request, bearerFromHeader(request) ?? queryToken(request));
       const unsubscribe = events.subscribe(user.id, socket);
       socket.send(JSON.stringify({ type: "hello", payload: { username: user.username } }));
       socket.on("close", () => unsubscribe());
@@ -1097,6 +1195,59 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     );
   }
 
+  async function grantJoin(user: AuthedUser, session: SessionRow) {
+    const storedWs = session.relay_control_host === "ws" || session.relay_public_host === "ws";
+    let lookup: { live: boolean; publicHost?: string; publicPort?: number } | null = null;
+    if (!storedWs) {
+      try {
+        lookup = await options.relay.lookup(session.id);
+      } catch {
+        lookup = null;
+      }
+    }
+    const tcpHost = lookup?.publicHost || session.relay_public_host;
+    const tcpPort = Number(lookup?.publicPort ?? session.relay_public_port ?? 0);
+    const wsMode = storedWs || !tcpHost || tcpHost === "ws" || !Number.isFinite(tcpPort) || tcpPort <= 0;
+    const connectHost = wsMode ? "127.0.0.1" : tcpHost;
+    const connectPort = wsMode ? 0 : tcpPort;
+    try {
+      await options.db.query(
+        `INSERT INTO join_grants (session_id, user_id, username, expires_at) VALUES ($1,$2,$3, NOW() + INTERVAL '10 minutes')`,
+        [String(session.id), String(user.id), user.username],
+      );
+    } catch {
+      /* grant is best-effort; the guest still needs join info */
+    }
+    try {
+      await options.db.query(
+        `INSERT INTO recent_worlds (user_id, label, session_id, address, last_joined_at)
+         VALUES ($1,$2,$3,$4,NOW())
+         ON CONFLICT (user_id, label) DO UPDATE SET session_id = $3, address = $4, last_joined_at = NOW()`,
+        [user.id, session.world_name, session.id, `${connectHost}:${connectPort}`],
+      );
+      await options.db.query(
+        `INSERT INTO recent_players (user_id, other_user_id, last_seen_at) VALUES ($1,$2,NOW())
+         ON CONFLICT (user_id, other_user_id) DO UPDATE SET last_seen_at = NOW()`,
+        [user.id, session.host_user_id],
+      );
+    } catch {
+      /* recents are optional */
+    }
+    events.send(session.host_user_id, "player_joining", { username: user.username });
+    return {
+      sessionId: session.id,
+      hostUsername: session.host_username,
+      worldName: session.world_name,
+      mcVersion: session.mc_version,
+      protocolVersion: session.protocol_version,
+      connectHost,
+      connectPort,
+      viaRelay: true,
+      relayMode: wsMode ? "websocket" : "tcp",
+      offlineUsername: user.username,
+    };
+  }
+
   function truthy(value: unknown): boolean {
     return value === true || value === "t" || value === "true" || value === 1 || value === "1";
   }
@@ -1155,6 +1306,10 @@ interface FriendRow {
   incoming: boolean;
   presence_status: string;
   location: string | null;
+  mc_version: string | null;
+  activity: string | null;
+  hosting: boolean;
+  host_session_id: string | null;
 }
 
 interface InviteRow {
@@ -1166,6 +1321,8 @@ interface InviteRow {
   server_address: string;
   server_port: number;
   server_name: string | null;
+  session_id: string | null;
+  invite_kind: string | null;
   status: string;
   expires_at: Date | string;
   created_at: Date | string;

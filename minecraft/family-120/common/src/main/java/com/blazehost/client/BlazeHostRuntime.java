@@ -64,10 +64,45 @@ public final class BlazeHostRuntime {
         hosting.tick(minecraft);
         Notifications.tick(minecraft);
         pollInvites(minecraft);
+        pushPresence(minecraft);
+        showInviteBanner(minecraft);
     }
 
     private long lastInvitePoll;
+    private long lastPresence;
     private final Set<String> seenInvites = new HashSet<>();
+
+    private void showInviteBanner(Minecraft minecraft) {
+        BlazeHostClient client = BlazeHostClient.get();
+        if (client == null || client.pendingInvite() == null || minecraft.level == null || minecraft.screen != null) {
+            return;
+        }
+        minecraft.setScreen(new com.blazehost.client.gui.BlazeHostInviteBannerScreen(null, client.pendingInvite()));
+    }
+
+    private void pushPresence(Minecraft minecraft) {
+        BlazeHostClient client = BlazeHostClient.get();
+        if (client == null || !client.isLoggedIn()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastPresence < 20_000) {
+            return;
+        }
+        lastPresence = now;
+        String activity = client.isHosting() ? "hosting" : bridge.isSingleplayer(minecraft) ? "singleplayer" : bridge.isMultiplayer(minecraft) ? "multiplayer" : "menu";
+        final String location = bridge.currentServerName(minecraft) != null
+                ? bridge.currentServerName(minecraft)
+                : bridge.worldName(minecraft);
+        final String sessionId = client.hosting() != null ? client.hosting().id : null;
+        final String activityName = activity;
+        client.executor().execute(() -> {
+            try {
+                client.api().presence("online", location, bridge.minecraftVersion(), activityName, client.isHosting(), sessionId);
+            } catch (Exception ignored) {
+            }
+        });
+    }
 
     private void pollInvites(Minecraft minecraft) {
         BlazeHostClient client = BlazeHostClient.get();
@@ -87,6 +122,7 @@ public final class BlazeHostRuntime {
                     }
                     if (client.user() != null && client.user().username.equals(invite.toUsername) && seenInvites.add(invite.id)) {
                         client.notifyToast("§e" + invite.fromUsername + " invited you to " + (invite.serverName == null ? invite.serverAddress : invite.serverName));
+                        client.offerPendingInvite(invite);
                         if (client.config().autoAcceptInvitesFromFriends) {
                             var info = client.acceptInvite(invite.id);
                             minecraft.execute(() -> bridge.connect(minecraft, minecraft.screen, info.connectHost, info.connectPort, info.worldName));

@@ -4,14 +4,38 @@ import { promisify } from "node:util";
 const scrypt = promisify(scryptCb);
 
 export async function hashPassword(password: string): Promise<{ hash: string; salt: string }> {
-  const salt = randomBytes(16).toString("hex");
-  const derived = (await scrypt(password, salt, 64)) as Buffer;
-  return { hash: derived.toString("hex"), salt };
+  try {
+    const { argon2id } = await import("hash-wasm");
+    const salt = randomBytes(16);
+    const encoded = await argon2id({
+      password,
+      salt,
+      parallelism: 1,
+      iterations: 3,
+      memorySize: 19456,
+      hashLength: 32,
+      outputType: "encoded",
+    });
+    return { hash: encoded, salt: "argon2id" };
+  } catch {
+    const salt = randomBytes(16).toString("hex");
+    const derived = (await scrypt(password, salt, 64)) as Buffer;
+    return { hash: `scrypt$${derived.toString("hex")}`, salt };
+  }
 }
 
 export async function verifyPassword(password: string, hash: string, salt: string): Promise<boolean> {
+  if (hash.startsWith("$argon2")) {
+    const { argon2Verify } = await import("hash-wasm");
+    try {
+      return await argon2Verify({ password, hash });
+    } catch {
+      return false;
+    }
+  }
+  const raw = hash.startsWith("scrypt$") ? hash.slice("scrypt$".length) : hash;
   const derived = (await scrypt(password, salt, 64)) as Buffer;
-  const expected = Buffer.from(hash, "hex");
+  const expected = Buffer.from(raw, "hex");
   if (derived.length !== expected.length) {
     return false;
   }

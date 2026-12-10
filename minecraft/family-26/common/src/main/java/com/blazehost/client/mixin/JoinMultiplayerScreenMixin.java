@@ -23,5 +23,10 @@ public abstract class JoinMultiplayerScreenMixin extends Screen {
                 BlazeHostRuntime.get().openMenu(this.minecraft);
             }
         }).bounds(this.width / 2 + 158, this.height - 52, 100, 20).build());
+        this.addRenderableWidget(Button.builder(Component.literal("Online Friends"), button -> {
+            if (this.minecraft != null) {
+                this.minecraft.gui.setScreen(new com.blazehost.client.gui.BlazeHostOnlineFriendsScreen(this));
+            }
+        }).bounds(this.width / 2 + 158, this.height - 28, 100, 20).build());
     }
 }

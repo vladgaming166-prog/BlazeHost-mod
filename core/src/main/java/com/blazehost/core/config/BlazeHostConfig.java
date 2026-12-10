@@ -22,6 +22,12 @@ public final class BlazeHostConfig {
     public boolean notifyFriendOnline = true;
     @SerializedName("notifyFriendOffline")
     public boolean notifyFriendOffline = true;
+    @SerializedName("notifyMessages")
+    public boolean notifyMessages = true;
+    @SerializedName("notifyInvites")
+    public boolean notifyInvites = true;
+    @SerializedName("rememberMe")
+    public boolean rememberMe = true;
     @SerializedName("autoAcceptInvitesFromFriends")
     public boolean autoAcceptInvitesFromFriends = false;
     @SerializedName("defaultVisibility")

@@ -14,6 +14,9 @@ import com.blazehost.core.model.JoinInfo;
 import com.blazehost.core.model.PublicSession;
 import com.blazehost.core.model.UserProfile;
 import com.blazehost.core.model.Visibility;
+import com.blazehost.core.model.ChatMessage;
+import com.blazehost.core.model.Conversation;
+import com.blazehost.core.net.EventSocket;
 import com.blazehost.core.net.GuestLocalBridge;
 import com.blazehost.core.net.HostRelayTunnel;
 import com.blazehost.core.net.HostWsTunnel;
@@ -54,6 +57,8 @@ public final class BlazeHostClient {
     private volatile GuestLocalBridge guestBridge;
     private volatile boolean tunnelRunning;
     private volatile IntSupplier localGamePort = () -> -1;
+    private final EventSocket events = new EventSocket();
+    private volatile Invite pendingInvite;
 
     public static synchronized BlazeHostClient initialize(Path configPath) {
         BlazeHostConfig config = BlazeHostConfig.load(configPath);
@@ -66,6 +71,7 @@ public final class BlazeHostClient {
                 session.token = config.sessionToken;
                 session.user = me;
                 instance.auth = session;
+                instance.startEvents();
             } catch (ApiException e) {
                 config.sessionToken = null;
                 instance.api().setBearerToken(null);
@@ -144,6 +150,20 @@ public final class BlazeHostClient {
         notifyChat(message);
     }
 
+    public Invite pendingInvite() {
+        return pendingInvite;
+    }
+
+    public void clearPendingInvite() {
+        pendingInvite = null;
+    }
+
+    public void offerPendingInvite(Invite invite) {
+        if (invite != null && pendingInvite == null) {
+            pendingInvite = invite;
+        }
+    }
+
     public AuthSession register(String username, String password, AccountKind kind, String uuid, String mcName) {
         String error = Usernames.validate(username);
         if (error != null) {
@@ -172,9 +192,11 @@ public final class BlazeHostClient {
         }
         stopHostingQuietly();
         closeGuestBridge();
+        events.close();
         auth = null;
         api().setBearerToken(null);
         config.sessionToken = null;
+        pendingInvite = null;
         saveConfigQuietly();
     }
 
@@ -338,6 +360,22 @@ public final class BlazeHostClient {
         return api().createInvite(username, address, port, name);
     }
 
+    public Invite inviteFriendToSession(String username, String sessionId, String worldName) {
+        return api().createSessionInvite(username, sessionId, worldName);
+    }
+
+    public List<Conversation> conversations() {
+        return api().conversations();
+    }
+
+    public List<ChatMessage> messages(String username) {
+        return api().messages(username);
+    }
+
+    public ChatMessage sendMessage(String username, String body) {
+        return api().sendMessage(username, body);
+    }
+
     public JoinInfo acceptInvite(String id) {
         return openJoin(api().acceptInvite(id));
     }
@@ -359,8 +397,50 @@ public final class BlazeHostClient {
     private void storeAuth(AuthSession session) {
         this.auth = session;
         api().setBearerToken(session.token);
-        config.sessionToken = session.token;
+        if (config.rememberMe) {
+            config.sessionToken = session.token;
+        } else {
+            config.sessionToken = null;
+        }
         saveConfigQuietly();
+        startEvents();
+    }
+
+    private void startEvents() {
+        events.close();
+        events.start(api(), json -> {
+            if (json == null || !json.has("type")) {
+                return;
+            }
+            String type = json.get("type").getAsString();
+            JsonObject payload = json.has("payload") && json.get("payload").isJsonObject()
+                    ? json.getAsJsonObject("payload") : new JsonObject();
+            for (Consumer<JsonObject> listener : eventListeners) {
+                listener.accept(json);
+            }
+            if ("invite".equals(type)) {
+                Invite invite = new Invite();
+                invite.id = payload.has("id") ? payload.get("id").getAsString() : null;
+                invite.fromUsername = payload.has("from") ? payload.get("from").getAsString() : "Friend";
+                invite.serverName = payload.has("serverName") ? payload.get("serverName").getAsString() : "a world";
+                invite.sessionId = payload.has("sessionId") && !payload.get("sessionId").isJsonNull()
+                        ? payload.get("sessionId").getAsString() : null;
+                invite.status = "pending";
+                pendingInvite = invite;
+                if (config.notifyInvites) {
+                    notifyToast("§a" + invite.fromUsername + " invited you to " + invite.serverName);
+                }
+            } else if ("message".equals(type) && config.notifyMessages) {
+                String from = payload.has("from") ? payload.get("from").getAsString() : "Friend";
+                notifyToast("§aNew message from " + from);
+            } else if ("friend_online".equals(type) && config.notifyFriendOnline) {
+                String from = payload.has("username") ? payload.get("username").getAsString() : "Friend";
+                notifyToast("§a" + from + " is online");
+            } else if ("friend_request".equals(type)) {
+                String from = payload.has("from") ? payload.get("from").getAsString() : "Someone";
+                notifyToast("§eFriend request from " + from);
+            }
+        });
     }
 
     private void requireHosting() {

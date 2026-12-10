@@ -1,13 +1,14 @@
 package com.blazehost.client;
 
+import com.blazehost.client.gui.BlazeHostInviteBannerScreen;
 import com.blazehost.client.gui.BlazeHostMenuScreen;
 import com.blazehost.client.gui.BlazeHostSetupScreen;
 import com.blazehost.client.host.HostingController;
 import com.blazehost.client.notify.Notifications;
 import com.blazehost.client.platform.McBridge;
 import com.blazehost.core.BlazeHostClient;
-import com.blazehost.core.config.BlazeHostConfig;
 import com.blazehost.core.model.AccountKind;
+import com.blazehost.core.model.Invite;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -23,6 +24,9 @@ public final class BlazeHostRuntime {
     private final McBridge bridge;
     private final HostingController hosting;
     private KeyMapping openMenuKey;
+    private long lastInvitePoll;
+    private long lastPresence;
+    private final Set<String> seenInvites = new HashSet<>();
 
     public BlazeHostRuntime(McBridge bridge) {
         this.bridge = bridge;
@@ -70,10 +74,60 @@ public final class BlazeHostRuntime {
         hosting.tick(minecraft);
         Notifications.tick(minecraft);
         pollInvites(minecraft);
+        pushPresence(minecraft);
+        showInviteBanner(minecraft);
     }
 
-    private long lastInvitePoll;
-    private final Set<String> seenInvites = new HashSet<>();
+    private void showInviteBanner(Minecraft minecraft) {
+        BlazeHostClient client = BlazeHostClient.get();
+        if (client == null) {
+            return;
+        }
+        Invite invite = client.pendingInvite();
+        if (invite == null || minecraft.level == null) {
+            return;
+        }
+        if (minecraft.gui.screen() instanceof BlazeHostInviteBannerScreen) {
+            return;
+        }
+        if (minecraft.gui.screen() != null) {
+            return;
+        }
+        minecraft.gui.setScreen(new BlazeHostInviteBannerScreen(null, invite));
+    }
+
+    private void pushPresence(Minecraft minecraft) {
+        BlazeHostClient client = BlazeHostClient.get();
+        if (client == null || !client.isLoggedIn()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastPresence < 20_000) {
+            return;
+        }
+        lastPresence = now;
+        String activity;
+        if (client.isHosting()) {
+            activity = "hosting";
+        } else if (bridge.isSingleplayer(minecraft)) {
+            activity = "singleplayer";
+        } else if (bridge.isMultiplayer(minecraft)) {
+            activity = "multiplayer";
+        } else {
+            activity = "menu";
+        }
+        final String location = bridge.currentServerName(minecraft) != null
+                ? bridge.currentServerName(minecraft)
+                : bridge.worldName(minecraft);
+        final String sessionId = client.hosting() != null ? client.hosting().id : null;
+        final String activityName = activity;
+        client.executor().execute(() -> {
+            try {
+                client.api().presence("online", location, bridge.minecraftVersion(), activityName, client.isHosting(), sessionId);
+            } catch (Exception ignored) {
+            }
+        });
+    }
 
     private void pollInvites(Minecraft minecraft) {
         BlazeHostClient client = BlazeHostClient.get();
@@ -93,8 +147,10 @@ public final class BlazeHostRuntime {
                     }
                     if (client.user() != null && client.user().username.equals(invite.toUsername) && seenInvites.add(invite.id)) {
                         client.notifyToast("§e" + invite.fromUsername + " invited you to " + (invite.serverName == null ? invite.serverAddress : invite.serverName));
+                        client.offerPendingInvite(invite);
                         if (client.config().autoAcceptInvitesFromFriends) {
                             var info = client.acceptInvite(invite.id);
+                            client.clearPendingInvite();
                             minecraft.execute(() -> {
                                 Screen parent = minecraft.gui.screen();
                                 bridge.connect(minecraft, parent, info.connectHost, info.connectPort, info.worldName);

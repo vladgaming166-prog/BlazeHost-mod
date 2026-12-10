@@ -28,12 +28,17 @@ public class BlazeHostConfigScreen extends Screen {
         this.addRenderableWidget(CycleButton.onOffBuilder(config.notifications)
                 .create(cx - 150, y, 300, 20, Component.literal("Notifications"), (b, v) -> config.notifications = v));
         y += 24;
+        this.addRenderableWidget(CycleButton.onOffBuilder(config.notifyMessages)
+                .create(cx - 150, y, 300, 20, Component.literal("Message notifications"), (b, v) -> config.notifyMessages = v));
+        y += 24;
+        this.addRenderableWidget(CycleButton.onOffBuilder(config.notifyInvites)
+                .create(cx - 150, y, 300, 20, Component.literal("Invitation notifications"), (b, v) -> config.notifyInvites = v));
+        y += 24;
         this.addRenderableWidget(CycleButton.onOffBuilder(config.autoAcceptInvitesFromFriends)
                 .create(cx - 150, y, 300, 20, Component.literal("Auto-accept friend invites"), (b, v) -> config.autoAcceptInvitesFromFriends = v));
         y += 24;
-        this.addRenderableWidget(CycleButton.<Visibility>builder(value -> Component.literal(value.name().toLowerCase()))
+        this.addRenderableWidget(CycleButton.<Visibility>builder(value -> Component.literal(value.name().toLowerCase()), config.defaultVisibility)
                 .withValues(Visibility.PRIVATE, Visibility.PUBLIC)
-                .withInitialValue(config.defaultVisibility)
                 .create(cx - 150, y, 300, 20, Component.literal("Default visibility"), (b, v) -> config.defaultVisibility = v));
         y += 24;
         EditBox max = new EditBox(this.font, cx - 150, y, 300, 20, Component.literal("Default max players"));
@@ -46,9 +51,8 @@ public class BlazeHostConfigScreen extends Screen {
         });
         this.addRenderableWidget(max);
         y += 24;
-        this.addRenderableWidget(CycleButton.<RelayPreference>builder(value -> Component.literal(value.name().toLowerCase().replace('_', ' ')))
+        this.addRenderableWidget(CycleButton.<RelayPreference>builder(value -> Component.literal(value.name().toLowerCase().replace('_', ' ')), config.relayPreference)
                 .withValues(RelayPreference.ALWAYS_RELAY, RelayPreference.RELAY_FALLBACK, RelayPreference.DIRECT_ONLY)
-                .withInitialValue(config.relayPreference)
                 .create(cx - 150, y, 300, 20, Component.literal("Relay preference"), (b, v) -> config.relayPreference = v));
         y += 24;
         this.addRenderableWidget(CycleButton.onOffBuilder(config.sharePresenceLocation)

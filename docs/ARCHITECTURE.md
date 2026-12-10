@@ -29,7 +29,9 @@ BlazeHost accounts are independent of Mojang/Microsoft.
 - Premium clients may *link* the local Minecraft profile UUID as a claim (`premium_linked`). BlazeHost never accepts a Minecraft access token and never pretends an offline account is a premium Mojang account.
 - Hosts choose whether offline and/or premium-linked players may join.
 
-Session tokens are random 256-bit values stored as SHA-256 hashes. Passwords use scrypt. Access codes are hashed; only the host client displays the plaintext code.
+Session tokens are random 256-bit values stored as SHA-256 hashes. New passwords use Argon2id (legacy scrypt hashes still verify). Access codes are hashed; only the host client displays the plaintext code.
+
+Private messages, friend search, privacy settings, and world invitations (including hosted-session invites) live in `backend/src/social.ts`. Dedicated 24/7 cloud servers are specified in [CLOUD_SERVERS.md](CLOUD_SERVERS.md); provisioning stays off until a Docker hosting node is configured.
 
 ## Joining
 

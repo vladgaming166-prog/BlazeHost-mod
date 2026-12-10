@@ -4,10 +4,10 @@
 
 One JAR cannot run on every Minecraft version. Download the file that matches your game:
 
-- **Minecraft 26.3 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.3-1.0.6.jar
-- **Minecraft 26.2 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.2-1.0.6.jar
-- **Minecraft 26.1.2 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.1.2-1.0.6.jar
-- **Minecraft 1.21.11 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.21.11-1.0.6.jar
+- **Minecraft 26.3 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.3-1.0.7.jar
+- **Minecraft 26.2 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.2-1.0.7.jar
+- **Minecraft 26.1.2 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-26.1.2-1.0.7.jar
+- **Minecraft 1.21.11 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.21.11-1.0.7.jar
 - **Minecraft 1.21.1 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.21.1-1.0.0.jar
 - **Minecraft 1.20.1 (Forge):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-forge-1.20.1-1.0.6.jar
 - **Minecraft 1.20.1 (Fabric):** https://github.com/vladgaming166-prog/BlazeHost-mod/raw/cursor/blazehost-complete-mod-b244/dist/blazehost-fabric-1.20.1-1.0.0.jar
@@ -26,8 +26,10 @@ The in-game UI is vanilla Minecraft (buttons, fonts, pause menu, multiplayer scr
 - **START HOSTING** publishes the integrated server, opens a reverse relay tunnel, and registers the session
 - Chat message: `§aHost started! §7The code is: §eXXXXXX`
 - **BlazeHost accounts** for premium and offline launchers (separate from Mojang auth; usernames are unique)
-- **Friends** (add / accept / decline / remove / block / online status) stored on the backend
-- **Invite friends** to the *exact* multiplayer server you are connected to
+- **Friends** (add / search / accept / decline / remove / block / online status / Minecraft version / hosting) stored on the backend
+- **Private messages** between friends (history, unread, live events)
+- **Invite friends** from inside a world (BlazeHost-hosted sessions use the relay, not a LAN IP)
+- **My Servers** panel for 24/7 cloud hosting (provisioning requires a Docker node; see `docs/CLOUD_SERVERS.md`)
 - **Relay**: guests never see the host IP; NAT/CGNAT is handled by an outbound host tunnel
 - **World sync** is vanilla Minecraft (host IntegratedServer is authoritative)
 

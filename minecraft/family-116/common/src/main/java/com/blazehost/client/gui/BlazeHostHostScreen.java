@@ -37,9 +37,8 @@ public class BlazeHostHostScreen extends Screen {
         this.codeLine = Widgets.subtitle(this, this.font, y + 14, statusText(hosting));
         this.addRenderableWidget(this.codeLine);
         int row = y + 36;
-        this.addRenderableWidget(CycleButton.<Visibility>builder(value -> Component.literal(value == Visibility.PUBLIC ? "Public World" : "Private World"))
+        this.addRenderableWidget(CycleButton.<Visibility>builder(value -> Component.literal(value == Visibility.PUBLIC ? "Public World" : "Private World"), settings.visibility)
                 .withValues(Visibility.PRIVATE, Visibility.PUBLIC)
-                .withInitialValue(settings.visibility)
                 .create(cx - 150, row, 300, 20, Component.literal("Visibility"), (button, value) -> {
                     settings.visibility = value;
                     if (BlazeHostClient.get().isHosting()) {
