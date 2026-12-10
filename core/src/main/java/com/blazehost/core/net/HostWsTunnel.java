@@ -4,12 +4,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
@@ -28,11 +27,12 @@ public final class HostWsTunnel implements AutoCloseable {
     private final String hostToken;
     private final IntSupplier localPort;
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final StringBuilder textBuf = new StringBuilder();
     private final HttpClient http = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(8))
             .build();
-    private WebSocket control;
+    private volatile WebSocket control;
 
     public HostWsTunnel(String relayUrl, String sessionId, String hostToken, IntSupplier localPort) {
         this.relayUrl = relayUrl;
@@ -46,25 +46,77 @@ public final class HostWsTunnel implements AutoCloseable {
             return;
         }
         try {
-            control = connect(roleUrl("host", null), new WebSocket.Listener() {
-                @Override
-                public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-                    String line = data.toString();
-                    if (line.startsWith("OPEN ")) {
-                        openData(line.substring(5).trim());
-                    }
-                    webSocket.request(1);
-                    return null;
-                }
-
-                @Override
-                public void onError(WebSocket webSocket, Throwable error) {
-                    LOG.warning("Host relay websocket error: " + error.getMessage());
-                }
-            });
+            control = connect(WsUrls.relaySocket(relayUrl, "host", sessionId, hostToken, null), hostListener());
         } catch (Exception e) {
             running.set(false);
             throw new IOException("Could not open BlazeHost websocket relay: " + e.getMessage(), e);
+        }
+        Thread keep = new Thread(this::maintain, "blazehost-ws-host");
+        keep.setDaemon(true);
+        keep.start();
+    }
+
+    private WebSocket.Listener hostListener() {
+        return new WebSocket.Listener() {
+            @Override
+            public void onOpen(WebSocket webSocket) {
+                textBuf.setLength(0);
+                webSocket.request(1);
+            }
+
+            @Override
+            public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+                textBuf.append(data);
+                if (!last) {
+                    webSocket.request(1);
+                    return null;
+                }
+                String line = textBuf.toString().trim();
+                textBuf.setLength(0);
+                if (line.startsWith("OPEN ")) {
+                    openData(line.substring(5).trim());
+                }
+                webSocket.request(1);
+                return null;
+            }
+
+            @Override
+            public void onError(WebSocket webSocket, Throwable error) {
+                LOG.warning("Host relay websocket error: " + error.getMessage());
+            }
+
+            @Override
+            public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                if (control == webSocket) {
+                    control = null;
+                }
+                return null;
+            }
+        };
+    }
+
+    private void maintain() {
+        while (running.get()) {
+            try {
+                WebSocket current = control;
+                if (current == null || current.isOutputClosed() || current.isInputClosed()) {
+                    control = connect(WsUrls.relaySocket(relayUrl, "host", sessionId, hostToken, null), hostListener());
+                    continue;
+                }
+                current.sendPing(ByteBuffer.wrap(new byte[]{1}));
+                Thread.sleep(15_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception e) {
+                LOG.warning("Host relay websocket reconnect: " + e.getMessage());
+                try {
+                    Thread.sleep(2_000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
         }
     }
 
@@ -77,11 +129,9 @@ public final class HostWsTunnel implements AutoCloseable {
                 if (port <= 0) {
                     throw new IOException("Integrated server is not listening");
                 }
-                local = new Socket();
-                local.connect(new InetSocketAddress("127.0.0.1", port), 4000);
-                local.setTcpNoDelay(true);
+                local = connectLan(port);
                 Socket tcp = local;
-                data = connect(roleUrl("data", connId), new WebSocket.Listener() {
+                data = connect(WsUrls.relaySocket(relayUrl, "data", sessionId, hostToken, connId), new WebSocket.Listener() {
                     @Override
                     public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer buffer, boolean last) {
                         try {
@@ -91,9 +141,21 @@ public final class HostWsTunnel implements AutoCloseable {
                             tcp.getOutputStream().flush();
                         } catch (IOException ignored) {
                             webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "");
+                            TcpPipe.silentClose(tcp);
                         }
                         webSocket.request(1);
                         return null;
+                    }
+
+                    @Override
+                    public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                        TcpPipe.silentClose(tcp);
+                        return null;
+                    }
+
+                    @Override
+                    public void onError(WebSocket webSocket, Throwable error) {
+                        TcpPipe.silentClose(tcp);
                     }
                 });
                 copyTcpToWs(tcp, data);
@@ -107,6 +169,28 @@ public final class HostWsTunnel implements AutoCloseable {
         }, "blazehost-ws-data-" + connId);
         t.setDaemon(true);
         t.start();
+    }
+
+    private static Socket connectLan(int port) throws IOException {
+        IOException last = new IOException("Integrated server is not listening");
+        for (int attempt = 0; attempt < 15; attempt++) {
+            Socket socket = new Socket();
+            try {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), 1000);
+                socket.setTcpNoDelay(true);
+                return socket;
+            } catch (IOException e) {
+                last = e;
+                TcpPipe.silentClose(socket);
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+        throw last;
     }
 
     private WebSocket connect(String url, WebSocket.Listener listener) throws Exception {
@@ -136,6 +220,23 @@ public final class HostWsTunnel implements AutoCloseable {
                     }
 
                     @Override
+                    public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
+                        webSocket.request(1);
+                        return listener.onPing(webSocket, message);
+                    }
+
+                    @Override
+                    public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
+                        webSocket.request(1);
+                        return listener.onPong(webSocket, message);
+                    }
+
+                    @Override
+                    public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                        return listener.onClose(webSocket, statusCode, reason);
+                    }
+
+                    @Override
                     public void onError(WebSocket webSocket, Throwable throwable) {
                         error[0] = throwable instanceof Exception ? (Exception) throwable : new IOException(throwable);
                         listener.onError(webSocket, throwable);
@@ -151,21 +252,21 @@ public final class HostWsTunnel implements AutoCloseable {
         return holder[0];
     }
 
-    private String roleUrl(String role, String conn) {
-        String encodedSession = URLEncoder.encode(sessionId, StandardCharsets.UTF_8);
-        String url = relayUrl + "?role=" + role + "&session=" + encodedSession;
-        if (conn != null) {
-            url += "&conn=" + URLEncoder.encode(conn, StandardCharsets.UTF_8);
-        }
-        return url;
-    }
-
     static void copyTcpToWs(Socket tcp, WebSocket ws) {
         try {
+            tcp.setSoTimeout(1000);
             InputStream in = tcp.getInputStream();
             byte[] buffer = new byte[16 * 1024];
-            int read;
-            while ((read = in.read(buffer)) != -1 && !ws.isOutputClosed()) {
+            while (!ws.isOutputClosed() && !tcp.isClosed()) {
+                int read;
+                try {
+                    read = in.read(buffer);
+                } catch (SocketTimeoutException timeout) {
+                    continue;
+                }
+                if (read == -1) {
+                    break;
+                }
                 ByteBuffer chunk = ByteBuffer.wrap(java.util.Arrays.copyOf(buffer, read));
                 ws.sendBinary(chunk, true).join();
             }
@@ -173,19 +274,30 @@ public final class HostWsTunnel implements AutoCloseable {
             // peer closed
         } finally {
             TcpPipe.silentClose(tcp);
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "");
+            try {
+                ws.sendClose(WebSocket.NORMAL_CLOSURE, "");
+            } catch (Exception ignored) {
+                // already closed
+            }
         }
     }
 
     public boolean isRunning() {
-        return running.get() && control != null && !control.isOutputClosed();
+        WebSocket current = control;
+        return running.get() && current != null && !current.isOutputClosed();
     }
 
     @Override
     public void close() {
         running.set(false);
-        if (control != null) {
-            control.sendClose(WebSocket.NORMAL_CLOSURE, "");
+        WebSocket current = control;
+        control = null;
+        if (current != null) {
+            try {
+                current.sendClose(WebSocket.NORMAL_CLOSURE, "");
+            } catch (Exception ignored) {
+                // already closed
+            }
         }
     }
 }

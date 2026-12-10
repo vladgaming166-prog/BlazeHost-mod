@@ -5,22 +5,22 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Logger;
 
 /**
  * Local TCP port on the guest that Minecraft connects to. Bytes are spliced
  * over an outbound websocket to the BlazeHost relay, then to the host world.
  */
 public final class GuestLocalBridge implements AutoCloseable {
+    private static final Logger LOG = Logger.getLogger("BlazeHost");
     private final String relayUrl;
     private final String sessionId;
     private final String bearerToken;
@@ -66,11 +66,10 @@ public final class GuestLocalBridge implements AutoCloseable {
     }
 
     private void handle(Socket local) {
+        WebSocket[] holder = new WebSocket[1];
         try {
-            String url = relayUrl
-                    + "?role=guest&session=" + URLEncoder.encode(sessionId, StandardCharsets.UTF_8);
+            String url = WsUrls.relaySocket(relayUrl, "guest", sessionId, bearerToken, null);
             CountDownLatch open = new CountDownLatch(1);
-            WebSocket[] holder = new WebSocket[1];
             Exception[] error = new Exception[1];
             http.newWebSocketBuilder()
                     .header("Authorization", "Bearer " + bearerToken)
@@ -92,23 +91,51 @@ public final class GuestLocalBridge implements AutoCloseable {
                                 local.getOutputStream().flush();
                             } catch (IOException ignored) {
                                 webSocket.sendClose(WebSocket.NORMAL_CLOSURE, "");
+                                TcpPipe.silentClose(local);
                             }
                             webSocket.request(1);
                             return null;
                         }
 
                         @Override
+                        public CompletionStage<?> onPing(WebSocket webSocket, ByteBuffer message) {
+                            webSocket.request(1);
+                            return WebSocket.Listener.super.onPing(webSocket, message);
+                        }
+
+                        @Override
+                        public CompletionStage<?> onPong(WebSocket webSocket, ByteBuffer message) {
+                            webSocket.request(1);
+                            return null;
+                        }
+
+                        @Override
+                        public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+                            TcpPipe.silentClose(local);
+                            return null;
+                        }
+
+                        @Override
                         public void onError(WebSocket webSocket, Throwable throwable) {
                             error[0] = throwable instanceof Exception ? (Exception) throwable : new IOException(throwable);
+                            TcpPipe.silentClose(local);
                             open.countDown();
                         }
                     });
-            if (!open.await(10, TimeUnit.SECONDS) || holder[0] == null) {
+            if (!open.await(15, TimeUnit.SECONDS) || holder[0] == null) {
                 throw error[0] == null ? new IOException("Guest relay websocket failed") : error[0];
             }
             HostWsTunnel.copyTcpToWs(local, holder[0]);
         } catch (Exception e) {
+            LOG.warning("Guest join tunnel failed: " + e.getMessage());
             TcpPipe.silentClose(local);
+            if (holder[0] != null) {
+                try {
+                    holder[0].sendClose(WebSocket.NORMAL_CLOSURE, "");
+                } catch (Exception ignored) {
+                    // already closed
+                }
+            }
         }
     }
 

@@ -51,6 +51,7 @@ public final class BlazeHostClient {
     private volatile AuthSession auth;
     private volatile HostSession hosting;
     private volatile AutoCloseable tunnel;
+    private volatile GuestLocalBridge guestBridge;
     private volatile boolean tunnelRunning;
     private volatile IntSupplier localGamePort = () -> -1;
 
@@ -170,6 +171,7 @@ public final class BlazeHostClient {
         } catch (ApiException ignored) {
         }
         stopHostingQuietly();
+        closeGuestBridge();
         auth = null;
         api().setBearerToken(null);
         config.sessionToken = null;
@@ -287,10 +289,12 @@ public final class BlazeHostClient {
         if (info == null) {
             throw new ApiException(404, "not_found", "That world is no longer hosted.");
         }
+        closeGuestBridge();
         if (info.usesWebSocketRelay()) {
             try {
                 GuestLocalBridge bridge = new GuestLocalBridge(WsUrls.relay(api().getBaseUrl()), info.sessionId, api().getBearerToken());
                 int port = bridge.start();
+                guestBridge = bridge;
                 info.connectHost = "127.0.0.1";
                 info.connectPort = port;
             } catch (IOException e) {
@@ -362,6 +366,14 @@ public final class BlazeHostClient {
     private void requireHosting() {
         if (hosting == null) {
             throw new ApiException(400, "not_hosting", "You are not hosting a world.");
+        }
+    }
+
+    private void closeGuestBridge() {
+        GuestLocalBridge current = guestBridge;
+        guestBridge = null;
+        if (current != null) {
+            current.close();
         }
     }
 

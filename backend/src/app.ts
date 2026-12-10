@@ -91,7 +91,23 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   let websockets = options.enableWebsocket !== false;
   if (websockets) {
     try {
-      await app.register(websocket);
+      await app.register(websocket, {
+        options: {
+          // Java HttpClient websockets do not speak permessage-deflate; compressed
+          // frames drop the Minecraft handshake and the guest times out.
+          perMessageDeflate: false,
+          maxPayload: 8 * 1024 * 1024,
+        },
+      });
+      app.addHook("onRequest", (request, _reply, done) => {
+        const url = request.raw.url ?? "";
+        if (url.startsWith("/v1/relay") || url.startsWith("/v1/ws")) {
+          // Prevent @fastify/websocket from destroying the upgraded socket
+          // when the HTTP request lifecycle ends.
+          (request as { ws?: boolean }).ws = false;
+        }
+        done();
+      });
     } catch {
       websockets = false;
     }
@@ -111,8 +127,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return undefined;
   }
 
-  async function authenticate(request: FastifyRequest): Promise<AuthedUser> {
-    const raw = bearerFromHeader(request);
+  function queryToken(request: FastifyRequest): string | undefined {
+    const query = request.query as { token?: string };
+    if (typeof query?.token === "string" && query.token.trim()) {
+      return query.token.trim();
+    }
+    return undefined;
+  }
+
+  async function authenticate(request: FastifyRequest, raw = bearerFromHeader(request)): Promise<AuthedUser> {
     if (!raw) {
       throw httpError(401, "Sign in to BlazeHost first.");
     }
@@ -618,7 +641,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const connectPort = wsMode ? 0 : tcpPort;
     try {
       await options.db.query(
-        `INSERT INTO join_grants (session_id, user_id, username, expires_at) VALUES ($1,$2,$3, NOW() + INTERVAL '90 seconds')`,
+        `INSERT INTO join_grants (session_id, user_id, username, expires_at) VALUES ($1,$2,$3, NOW() + INTERVAL '10 minutes')`,
         [String(session.id), String(user.id), user.username],
       );
     } catch {
@@ -928,30 +951,51 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   if (websockets) {
+  function keepWebsocket(request: FastifyRequest): void {
+    // @fastify/websocket marks upgrade requests as `ws` and destroys the
+    // socket in onResponse when the handler promise settles. Leave the pipe
+    // open until the client actually disconnects.
+    (request as { ws?: boolean }).ws = false;
+  }
+
+  function waitUntilClosed(socket: { readyState: number; CLOSED: number; on: (event: string, fn: () => void) => void }): Promise<void> {
+    return new Promise((resolve) => {
+      if (socket.readyState === socket.CLOSED) {
+        resolve();
+        return;
+      }
+      socket.on("close", () => resolve());
+    });
+  }
+
   app.get("/v1/relay", { websocket: true }, async (socket, request) => {
+    keepWebsocket(request);
     const query = request.query as { role?: string; session?: string; conn?: string };
     const session = query.session ?? "";
     const role = query.role ?? "";
-    const token = bearerFromHeader(request) ?? "";
+    const token = bearerFromHeader(request) ?? queryToken(request) ?? "";
     if (!session || !token || !role) {
       socket.close();
+      await waitUntilClosed(socket);
       return;
     }
     if (role === "host") {
       if (!wsRelay.attachHost(session, token, socket)) {
         socket.close();
       }
+      await waitUntilClosed(socket);
       return;
     }
     if (role === "data") {
       if (!wsRelay.attachData(session, token, query.conn ?? "", socket)) {
         socket.close();
       }
+      await waitUntilClosed(socket);
       return;
     }
     if (role === "guest") {
       try {
-        const user = await authenticate(request);
+        const user = await authenticate(request, token);
         const grant = await options.db.query(
           `SELECT 1 FROM join_grants WHERE session_id = $1 AND user_id = $2 AND expires_at > NOW()`,
           [session, user.id],
@@ -962,12 +1006,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       } catch {
         socket.close();
       }
+      await waitUntilClosed(socket);
       return;
     }
     socket.close();
+    await waitUntilClosed(socket);
   });
 
   app.get("/v1/ws", { websocket: true }, async (socket, request) => {
+    keepWebsocket(request);
     try {
       const user = await authenticate(request);
       const unsubscribe = events.subscribe(user.id, socket);
@@ -976,6 +1023,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     } catch {
       socket.close();
     }
+    await waitUntilClosed(socket);
   });
   }
 
