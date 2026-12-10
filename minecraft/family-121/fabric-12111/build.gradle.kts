@@ -28,8 +28,8 @@ val adaptedCommon = tasks.register<Copy>("adaptFamily26Java") {
             .replace("minecraft.gui.toastManager()", "minecraft.getToastManager()")
             .replace("InputConstants.Type.KEYBOARD", "InputConstants.Type.KEYSYM")
             .replace(
-                "server.publishServer(MinecraftServer.MultiplayerScope.LAN, commands, 0)",
-                "server.publishServer(net.minecraft.world.level.GameType.SURVIVAL, commands, 0)"
+                "server.publishServer(MinecraftServer.MultiplayerScope.LAN, commands, port)",
+                "server.publishServer(net.minecraft.world.level.GameType.SURVIVAL, commands, port)"
             )
             .replace("server.unpublishServer();", "/* unpublishServer is 26.2+ */")
             .replace(

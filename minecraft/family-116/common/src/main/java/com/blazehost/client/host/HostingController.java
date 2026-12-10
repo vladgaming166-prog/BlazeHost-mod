@@ -27,12 +27,19 @@ public final class HostingController {
         return lanPort;
     }
 
-    public synchronized HostSession start(Minecraft minecraft, HostSettings settings) {
+    public synchronized int ensureLan(Minecraft minecraft) {
         if (!bridge.isSingleplayer(minecraft)) {
             throw new ApiException(400, "not_singleplayer", "You can only host from a singleplayer world.");
         }
+        if (lanPort > 0) {
+            return lanPort;
+        }
         lanPort = bridge.publishLan(minecraft, true);
-        if (lanPort <= 0) {
+        return lanPort;
+    }
+
+    public synchronized HostSession start(Minecraft minecraft, HostSettings settings) {
+        if (ensureLan(minecraft) <= 0) {
             throw new ApiException(500, "lan_failed", "Minecraft could not open this world to LAN.");
         }
         settings.worldName = bridge.worldName(minecraft);

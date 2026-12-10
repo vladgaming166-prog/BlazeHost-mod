@@ -94,6 +94,16 @@ public class BlazeHostHostScreen extends Screen {
 
     private void start() {
         this.status.setMessage(Component.literal("Starting host..."));
+        try {
+            int port = BlazeHostRuntime.get().hosting().ensureLan(this.minecraft);
+            if (port <= 0) {
+                this.status.setMessage(Component.literal("Minecraft could not open this world to LAN."));
+                return;
+            }
+        } catch (ApiException e) {
+            this.status.setMessage(Component.literal(e.getMessage()));
+            return;
+        }
         BlazeHostClient.get().executor().execute(() -> {
             try {
                 HostSession session = BlazeHostRuntime.get().hosting().start(this.minecraft, settings.copy());
@@ -104,6 +114,9 @@ public class BlazeHostHostScreen extends Screen {
                 });
             } catch (ApiException e) {
                 this.minecraft.execute(() -> this.status.setMessage(Component.literal(e.getMessage())));
+            } catch (Exception e) {
+                String message = e.getMessage() == null ? "Could not start hosting." : e.getMessage();
+                this.minecraft.execute(() -> this.status.setMessage(Component.literal(message)));
             }
         });
     }

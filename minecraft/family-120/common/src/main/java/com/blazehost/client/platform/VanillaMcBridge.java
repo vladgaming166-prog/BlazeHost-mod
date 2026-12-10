@@ -12,9 +12,13 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
+import java.io.IOException;
+import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class VanillaMcBridge implements McBridge {
@@ -26,15 +30,57 @@ public class VanillaMcBridge implements McBridge {
 
     @Override
     public int publishLan(Minecraft minecraft, boolean commands) {
+        if (minecraft == null) {
+            return -1;
+        }
+        if (minecraft.isSameThread()) {
+            try {
+                return publishLanNow(minecraft, commands);
+            } catch (Throwable t) {
+                return -1;
+            }
+        }
+        CompletableFuture<Integer> future = new CompletableFuture<>();
+        minecraft.execute(() -> {
+            try {
+                future.complete(publishLanNow(minecraft, commands));
+            } catch (Throwable t) {
+                future.complete(-1);
+            }
+        });
+        try {
+            Integer port = future.get(15, TimeUnit.SECONDS);
+            return port == null ? -1 : port;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private int publishLanNow(Minecraft minecraft, boolean commands) {
         IntegratedServer server = minecraft.getSingleplayerServer();
         if (server == null) {
             return -1;
         }
-        boolean published = server.publishServer(net.minecraft.world.level.GameType.SURVIVAL, commands, 0);
+        if (server.isPublished()) {
+            int existing = server.getPort();
+            return existing > 0 ? existing : -1;
+        }
+        int port = availableLanPort();
+        boolean published = server.publishServer(net.minecraft.world.level.GameType.SURVIVAL, commands, port);
         if (!published && !server.isPublished()) {
             return -1;
         }
-        return server.getPort();
+        int bound = server.getPort();
+        return bound > 0 ? bound : port;
+    }
+
+    private static int availableLanPort() {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            socket.setReuseAddress(true);
+            return socket.getLocalPort();
+        } catch (IOException e) {
+            return 25565;
+        }
     }
 
     @Override
