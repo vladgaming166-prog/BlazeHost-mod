@@ -124,6 +124,15 @@ describe("BlazeHost backend", () => {
     });
     expect(joinBad.statusCode).toBe(404);
 
+    const joinById = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/join",
+      headers: { authorization: `Bearer ${guest.token}` },
+      payload: { sessionId: session.id },
+    });
+    expect(joinById.statusCode).toBe(403);
+    expect(joinById.json().code).toBe("private_world");
+
     const join = await app.inject({
       method: "POST",
       url: "/v1/sessions/join",
@@ -154,6 +163,13 @@ describe("BlazeHost backend", () => {
     });
     expect(listed.json().sessions).toHaveLength(1);
     expect(listed.json().sessions[0].hostUsername).toBe("PublicHost");
+    const joinPublic = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/join",
+      headers: { authorization: `Bearer ${guest.token}` },
+      payload: { sessionId: hosted.json().id },
+    });
+    expect(joinPublic.statusCode).toBe(200);
     await app.inject({
       method: "DELETE",
       url: `/v1/sessions/${hosted.json().id}`,
@@ -256,6 +272,75 @@ describe("BlazeHost websocket relay fallback", () => {
     expect(join.statusCode).toBe(200);
     expect(join.json().relayMode).toBe("websocket");
     expect(join.json().connectHost).toBe("127.0.0.1");
+    await app.close();
+    await db.close();
+  });
+});
+
+describe("BlazeHost auth hardening", () => {
+  it("ignores self-asserted premium claims and rejects query-string session tokens", async () => {
+    const db = await openDb();
+    await migrate(db);
+    const app = await buildApp({
+      db,
+      relay: new MemoryRelay() as unknown as RelayAdmin,
+      relayPublicHost: "127.0.0.1",
+    });
+    const registered = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: {
+        username: "ClaimPremium",
+        password: "password123",
+        accountKind: "premium_linked",
+        minecraftUuid: "00000000-0000-0000-0000-000000000001",
+        minecraftName: "Notch",
+      },
+    });
+    expect(registered.statusCode).toBe(200);
+    expect(registered.json().user.accountKind).toBe("offline");
+    expect(registered.json().user.premiumVerified).toBe(false);
+    expect(registered.json().user.minecraftUuid).toBeNull();
+
+    const leaked = await app.inject({
+      method: "GET",
+      url: `/v1/me?token=${registered.json().token}`,
+    });
+    expect(leaked.statusCode).toBe(401);
+
+    await app.close();
+    await db.close();
+  });
+
+  it("rate-limits repeated failed logins", async () => {
+    const db = await openDb();
+    await migrate(db);
+    const app = await buildApp({
+      db,
+      relay: new MemoryRelay() as unknown as RelayAdmin,
+      relayPublicHost: "127.0.0.1",
+      loginMaxAttempts: 2,
+      loginWindowMs: 60_000,
+    });
+    await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: { username: "LockMe", password: "password123" },
+    });
+    for (let i = 0; i < 2; i++) {
+      const failed = await app.inject({
+        method: "POST",
+        url: "/v1/auth/login",
+        payload: { username: "LockMe", password: "wrong-password" },
+      });
+      expect(failed.statusCode).toBe(401);
+    }
+    const blocked = await app.inject({
+      method: "POST",
+      url: "/v1/auth/login",
+      payload: { username: "LockMe", password: "password123" },
+    });
+    expect(blocked.statusCode).toBe(429);
     await app.close();
     await db.close();
   });

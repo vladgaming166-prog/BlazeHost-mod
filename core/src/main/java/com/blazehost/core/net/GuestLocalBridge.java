@@ -68,8 +68,7 @@ public final class GuestLocalBridge implements AutoCloseable {
     private void handle(Socket local) {
         try {
             String url = relayUrl
-                    + "?role=guest&session=" + URLEncoder.encode(sessionId, StandardCharsets.UTF_8)
-                    + "&token=" + URLEncoder.encode(bearerToken, StandardCharsets.UTF_8);
+                    + "?role=guest&session=" + URLEncoder.encode(sessionId, StandardCharsets.UTF_8);
             CountDownLatch open = new CountDownLatch(1);
             WebSocket[] holder = new WebSocket[1];
             Exception[] error = new Exception[1];

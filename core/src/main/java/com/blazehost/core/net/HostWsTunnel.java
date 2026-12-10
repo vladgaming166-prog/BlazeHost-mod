@@ -114,6 +114,7 @@ public final class HostWsTunnel implements AutoCloseable {
         WebSocket[] holder = new WebSocket[1];
         Exception[] error = new Exception[1];
         http.newWebSocketBuilder()
+                .header("Authorization", "Bearer " + hostToken)
                 .connectTimeout(Duration.ofSeconds(8))
                 .buildAsync(URI.create(url), new WebSocket.Listener() {
                     @Override
@@ -152,8 +153,7 @@ public final class HostWsTunnel implements AutoCloseable {
 
     private String roleUrl(String role, String conn) {
         String encodedSession = URLEncoder.encode(sessionId, StandardCharsets.UTF_8);
-        String encodedToken = URLEncoder.encode(hostToken, StandardCharsets.UTF_8);
-        String url = relayUrl + "?role=" + role + "&session=" + encodedSession + "&token=" + encodedToken;
+        String url = relayUrl + "?role=" + role + "&session=" + encodedSession;
         if (conn != null) {
             url += "&conn=" + URLEncoder.encode(conn, StandardCharsets.UTF_8);
         }

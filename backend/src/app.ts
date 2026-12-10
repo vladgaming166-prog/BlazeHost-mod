@@ -1,5 +1,4 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
-import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import { z } from "zod";
 import { type Db } from "./db.js";
@@ -23,6 +22,8 @@ export interface AppOptions {
   wsRelay?: WsRelay;
   inviteTtlMs?: number;
   usernameChangeCooldownMs?: number;
+  loginMaxAttempts?: number;
+  loginWindowMs?: number;
 }
 
 interface AuthedUser {
@@ -79,10 +80,12 @@ function isPrivateAddress(host: string): boolean {
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const inviteTtlMs = options.inviteTtlMs ?? 5 * 60 * 1000;
   const usernameCooldown = options.usernameChangeCooldownMs ?? 7 * 24 * 60 * 60 * 1000;
+  const loginMaxAttempts = options.loginMaxAttempts ?? 8;
+  const loginWindowMs = options.loginWindowMs ?? 15 * 60 * 1000;
   const events = new EventHub();
   const wsRelay = options.wsRelay ?? new WsRelay();
+  const dummyPassword = await hashPassword(randomToken());
   const app = Fastify({ logger: false, trustProxy: true });
-  await app.register(cors, { origin: true });
   await app.register(websocket);
 
   function httpError(statusCode: number, message: string): Error {
@@ -91,10 +94,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return error;
   }
 
-  async function authenticate(request: FastifyRequest): Promise<AuthedUser> {
+  function bearerFromHeader(request: FastifyRequest): string | undefined {
     const header = request.headers.authorization;
-    const queryToken = (request.query as { token?: string } | undefined)?.token;
-    const raw = header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : queryToken;
+    if (header?.startsWith("Bearer ")) {
+      return header.slice("Bearer ".length).trim() || undefined;
+    }
+    return undefined;
+  }
+
+  async function authenticate(request: FastifyRequest): Promise<AuthedUser> {
+    const raw = bearerFromHeader(request);
     if (!raw) {
       throw httpError(401, "Sign in to BlazeHost first.");
     }
@@ -167,29 +176,39 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.get("/health", async () => ({ ok: true, service: "blazehost-backend" }));
 
   const registerHits = new Map<string, number[]>();
-  function allowRegister(ip: string): boolean {
+  const loginHits = new Map<string, number[]>();
+
+  function tooManyHits(bucket: Map<string, number[]>, key: string, max: number, windowMs: number, record: boolean): boolean {
     const now = Date.now();
-    const windowMs = 10 * 60 * 1000;
-    const hits = (registerHits.get(ip) ?? []).filter((time) => now - time < windowMs);
-    if (hits.length >= 8) {
-      registerHits.set(ip, hits);
-      return false;
+    const hits = (bucket.get(key) ?? []).filter((time) => now - time < windowMs);
+    if (hits.length >= max) {
+      bucket.set(key, hits);
+      return true;
     }
-    hits.push(now);
-    registerHits.set(ip, hits);
-    return true;
+    if (record) {
+      hits.push(now);
+      bucket.set(key, hits);
+    } else {
+      bucket.set(key, hits);
+    }
+    return false;
   }
 
-  app.setErrorHandler((error, _request, reply) => {
-    if (error instanceof z.ZodError) {
-      return reply.code(400).send({ code: "invalid_request", error: error.issues[0]?.message ?? "Invalid request" });
-    }
-    const status = typeof (error as { statusCode?: number }).statusCode === "number"
-      ? (error as { statusCode: number }).statusCode
-      : 500;
-    const message = status >= 500 ? "Internal error" : error.message;
-    return reply.code(status).send({ code: status >= 500 ? "error" : "error", error: message });
-  });
+  function allowRegister(ip: string): boolean {
+    return !tooManyHits(registerHits, ip, 8, 10 * 60 * 1000, true);
+  }
+
+  function loginBlocked(ip: string, usernameKey: string): boolean {
+    return (
+      tooManyHits(loginHits, `ip:${ip}`, loginMaxAttempts, loginWindowMs, false) ||
+      tooManyHits(loginHits, `user:${usernameKey}`, loginMaxAttempts, loginWindowMs, false)
+    );
+  }
+
+  function recordLoginFailure(ip: string, usernameKey: string): void {
+    tooManyHits(loginHits, `ip:${ip}`, loginMaxAttempts, loginWindowMs, true);
+    tooManyHits(loginHits, `user:${usernameKey}`, loginMaxAttempts, loginWindowMs, true);
+  }
 
   app.post("/v1/auth/register", async (request, reply) => {
     if (!allowRegister(request.ip)) {
@@ -215,9 +234,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         normalized,
         secret.hash,
         secret.salt,
-        body.accountKind,
-        body.minecraftUuid ?? null,
-        body.minecraftName ?? null,
+        "offline",
+        null,
+        null,
         false,
       ],
     );
@@ -237,15 +256,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post("/v1/auth/login", async (request, reply) => {
     const body = loginSchema.parse(request.body);
+    const usernameKey = normalizeUsername(body.username);
+    if (loginBlocked(request.ip, usernameKey)) {
+      return reply.code(429).send({ code: "rate_limited", error: "Too many sign-in attempts. Try again later." });
+    }
     const result = await options.db.query<AuthedUser & { password_hash: string; password_salt: string }>(
       `SELECT id, username, account_kind, minecraft_uuid, minecraft_name, premium_verified, created_at, username_changed_at, password_hash, password_salt
        FROM users WHERE username_normalized = $1`,
-      [normalizeUsername(body.username)],
+      [usernameKey],
     );
     const user = result.rows[0];
-    if (!user || !(await verifyPassword(body.password, user.password_hash, user.password_salt))) {
+    const passwordOk = user
+      ? await verifyPassword(body.password, user.password_hash, user.password_salt)
+      : await verifyPassword(body.password, dummyPassword.hash, dummyPassword.salt);
+    if (!user || !passwordOk) {
+      recordLoginFailure(request.ip, usernameKey);
       return reply.code(401).send({ code: "invalid_credentials", error: "Incorrect username or password." });
     }
+    loginHits.delete(`user:${usernameKey}`);
     const token = randomToken();
     await options.db.query(
       `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1,$2, NOW() + INTERVAL '30 days')`,
@@ -548,6 +576,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       );
       if (!sessionRow.rows.length) {
         return reply.code(404).send({ code: "not_found", error: "That world is no longer hosted." });
+      }
+      const candidate = sessionRow.rows[0];
+      if (candidate.visibility !== "public" && candidate.host_user_id !== user.id) {
+        return reply.code(403).send({
+          code: "private_world",
+          error: "This world is private. Ask the host for an access code.",
+        });
       }
     } else {
       return reply.code(400).send({ code: "bad_request", error: "Provide a code or session id." });
@@ -859,10 +894,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get("/v1/relay", { websocket: true }, async (socket, request) => {
-    const query = request.query as { role?: string; session?: string; token?: string; conn?: string };
+    const query = request.query as { role?: string; session?: string; conn?: string };
     const session = query.session ?? "";
-    const token = query.token ?? "";
     const role = query.role ?? "";
+    const token = bearerFromHeader(request) ?? "";
     if (!session || !token || !role) {
       socket.close();
       return;
@@ -912,8 +947,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (error instanceof z.ZodError) {
       return reply.code(400).send({ code: "invalid", error: error.issues[0]?.message ?? "Invalid request" });
     }
-    const status = (error as { statusCode?: number }).statusCode ?? 500;
-    const message = error instanceof Error ? error.message : "Internal error";
+    const status = typeof (error as { statusCode?: number }).statusCode === "number"
+      ? (error as { statusCode: number }).statusCode
+      : 500;
+    const message = status >= 500 ? "Internal error" : error instanceof Error ? error.message : "Request failed";
     return reply.code(status).send({ code: status === 401 ? "unauthenticated" : "error", error: message });
   });
 
