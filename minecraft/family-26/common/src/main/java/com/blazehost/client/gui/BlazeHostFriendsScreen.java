@@ -71,7 +71,7 @@ public class BlazeHostFriendsScreen extends Screen {
     }
 
     private void addFriend() {
-        String username = this.addBox.getValue().trim();
+        String username = this.addBox.getValue() == null ? "" : this.addBox.getValue().trim();
         act(() -> BlazeHostClient.get().addFriend(username));
     }
 
@@ -83,10 +83,14 @@ public class BlazeHostFriendsScreen extends Screen {
                 this.minecraft.execute(() -> {
                     friends.clear();
                     friends.addAll(updated);
+                    this.status.setMessage(Component.literal("Friends updated."));
                     this.rebuildWidgets();
                 });
             } catch (ApiException e) {
                 this.minecraft.execute(() -> this.status.setMessage(Component.literal(e.getMessage())));
+            } catch (Exception e) {
+                String message = e.getMessage() == null ? "Could not update friends." : e.getMessage();
+                this.minecraft.execute(() -> this.status.setMessage(Component.literal(message)));
             }
         });
     }

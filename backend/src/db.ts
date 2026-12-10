@@ -149,7 +149,8 @@ export async function openDb(databaseUrl?: string): Promise<Db> {
       // Fall through to the embedded database so the status page still loads.
     }
   }
-  const client = new PGlite();
+  const dataDir = process.env.PGLITE_DATA_DIR?.trim();
+  const client = dataDir ? new PGlite(dataDir) : new PGlite();
   return new PgliteDb(client);
 }
 

@@ -107,6 +107,9 @@ public class BlazeHostBrowserScreen extends Screen {
                 this.minecraft.execute(() -> BlazeHostRuntime.get().bridge().connect(this.minecraft, this, info.connectHost, info.connectPort, info.worldName));
             } catch (ApiException e) {
                 this.minecraft.execute(() -> this.status.setMessage(Component.literal(e.getMessage())));
+            } catch (Exception e) {
+                String message = e.getMessage() == null ? "Could not join that world." : e.getMessage();
+                this.minecraft.execute(() -> this.status.setMessage(Component.literal(message)));
             }
         });
     }

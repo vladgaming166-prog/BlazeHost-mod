@@ -470,7 +470,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return reply.code(404).send({ code: "not_found", error: "Hosting session not found." });
     }
     const body = z.object({ playerCount: z.number().int().min(0).max(64), players: z.array(z.string()).optional() }).parse(request.body);
-    const lookup = await options.relay.lookup(id);
+    let lookup: { live: boolean; publicHost?: string; publicPort?: number } | null = null;
+    try {
+      lookup = await options.relay.lookup(id);
+    } catch {
+      lookup = null;
+    }
     await options.db.query(
       `UPDATE host_sessions SET player_count = $1, last_heartbeat_at = NOW(),
               relay_public_host = COALESCE($2, relay_public_host),
@@ -525,7 +530,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     await authenticate(request);
     const { id } = request.params as { id: string };
     const started = Date.now();
-    const lookup = await options.relay.lookup(id);
+    let lookup: { live: boolean; publicHost?: string; publicPort?: number } | null = null;
+    try {
+      lookup = await options.relay.lookup(id);
+    } catch {
+      lookup = null;
+    }
     if (wsRelay.isLive(id)) {
       return { pingMs: Math.max(1, Date.now() - started) };
     }
@@ -573,7 +583,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return reply.code(400).send({ code: "bad_request", error: "Provide a code or session id." });
     }
     const session = sessionRow.rows[0];
-    if (session.visibility === "public" && session.friends_only) {
+    if (session.visibility === "public" && truthy(session.friends_only)) {
       const friends = await acceptedFriendIds(user.id);
       if (!friends.has(session.host_user_id) && session.host_user_id !== user.id) {
         return reply.code(403).send({ code: "friends_only", error: "This world is friends only." });
@@ -592,17 +602,28 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (blocked.rows.length) {
       return reply.code(403).send({ code: "blocked", error: "You cannot join this world." });
     }
-    const lookup = await options.relay.lookup(session.id);
-    const wsMode = session.relay_control_host === "ws" || session.relay_public_host === "ws";
-    const connectHost = wsMode ? "127.0.0.1" : lookup?.publicHost || session.relay_public_host;
-    const connectPort = wsMode ? 0 : lookup?.publicPort || session.relay_public_port;
-    if (!wsMode && (!connectHost || !connectPort)) {
-      return reply.code(409).send({ code: "host_starting", error: "The host is still opening the world. Try again in a moment." });
+    const storedWs = session.relay_control_host === "ws" || session.relay_public_host === "ws";
+    let lookup: { live: boolean; publicHost?: string; publicPort?: number } | null = null;
+    if (!storedWs) {
+      try {
+        lookup = await options.relay.lookup(session.id);
+      } catch {
+        lookup = null;
+      }
     }
-    await options.db.query(
-      `INSERT INTO join_grants (session_id, user_id, username, expires_at) VALUES ($1,$2,$3, NOW() + INTERVAL '90 seconds')`,
-      [session.id, user.id, user.username],
-    );
+    const tcpHost = lookup?.publicHost || session.relay_public_host;
+    const tcpPort = Number(lookup?.publicPort ?? session.relay_public_port ?? 0);
+    const wsMode = storedWs || !tcpHost || tcpHost === "ws" || !Number.isFinite(tcpPort) || tcpPort <= 0;
+    const connectHost = wsMode ? "127.0.0.1" : tcpHost;
+    const connectPort = wsMode ? 0 : tcpPort;
+    try {
+      await options.db.query(
+        `INSERT INTO join_grants (session_id, user_id, username, expires_at) VALUES ($1,$2,$3, NOW() + INTERVAL '90 seconds')`,
+        [String(session.id), String(user.id), user.username],
+      );
+    } catch {
+      /* grant is best-effort; the guest still needs join info */
+    }
     events.send(session.host_user_id, "player_joining", { username: user.username });
     return {
       sessionId: session.id,
@@ -652,13 +673,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post("/v1/friends/request", async (request, reply) => {
     const user = await authenticate(request);
     const body = z.object({ username: z.string() }).parse(request.body);
+    const wanted = normalizeUsername(body.username);
     const target = await options.db.query<AuthedUser>(
       `SELECT id, username, account_kind, minecraft_uuid, minecraft_name, premium_verified, created_at, username_changed_at
-       FROM users WHERE username_normalized = $1`,
-      [normalizeUsername(body.username)],
+       FROM users WHERE username_normalized = $1 OR lower(coalesce(minecraft_name, '')) = $1`,
+      [wanted],
     );
     if (!target.rows.length) {
-      return reply.code(404).send({ code: "not_found", error: "No BlazeHost user has that username." });
+      return reply.code(404).send({ code: "not_found", error: "No BlazeHost user has that username. Add them by their BlazeHost name, not their Minecraft name." });
     }
     const other = target.rows[0];
     if (other.id === user.id) {
@@ -670,6 +692,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     ]);
     if (blocked.rows.length) {
       return reply.code(403).send({ code: "blocked", error: "You cannot send that player a request." });
+    }
+    const existing = await options.db.query<{ id: string; status: string; requester_id: string; addressee_id: string }>(
+      `SELECT id, status, requester_id, addressee_id FROM friendships
+       WHERE (requester_id = $1 AND addressee_id = $2) OR (requester_id = $2 AND addressee_id = $1)`,
+      [user.id, other.id],
+    );
+    if (existing.rows.length) {
+      const row = existing.rows[0];
+      if (row.status === "accepted") {
+        return { id: row.id, username: other.username, status: "accepted", incoming: false, online: false };
+      }
+      if (row.requester_id === other.id && row.status === "pending") {
+        await options.db.query(`UPDATE friendships SET status = 'accepted', responded_at = NOW() WHERE id = $1`, [row.id]);
+        events.send(other.id, "friend_accepted", { username: user.username });
+        events.send(user.id, "friend_accepted", { id: row.id });
+        return { id: row.id, username: other.username, status: "accepted", incoming: false, online: false };
+      }
+      return { id: row.id, username: other.username, status: row.status, incoming: false, online: false };
     }
     const inserted = await options.db.query<{ id: string }>(
       `INSERT INTO friendships (requester_id, addressee_id, status)
@@ -939,13 +979,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   }
 
-  app.setErrorHandler((error, _request, reply) => {
+  app.setErrorHandler((error, request, reply) => {
     if (error instanceof z.ZodError) {
       return reply.code(400).send({ code: "invalid", error: error.issues[0]?.message ?? "Invalid request" });
     }
     const status = typeof (error as { statusCode?: number }).statusCode === "number"
       ? (error as { statusCode: number }).statusCode
       : 500;
+    if (status >= 500) {
+      console.error(request.method, request.url, error);
+    }
     const message = status >= 500 ? "Internal error" : error instanceof Error ? error.message : "Request failed";
     return reply.code(status).send({ code: status === 401 ? "unauthenticated" : "error", error: message });
   });
@@ -996,7 +1039,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   async function expireStaleSessions(): Promise<void> {
     await options.db.query(
       `UPDATE host_sessions SET status = 'stopped', stopped_at = NOW()
-       WHERE status IN ('starting','live') AND last_heartbeat_at < NOW() - INTERVAL '90 seconds'`,
+       WHERE status IN ('starting','live') AND last_heartbeat_at < NOW() - INTERVAL '10 minutes'`,
     );
   }
 
@@ -1004,6 +1047,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     await options.db.query(
       `UPDATE invites SET status = 'expired' WHERE status = 'pending' AND expires_at < NOW()`,
     );
+  }
+
+  function truthy(value: unknown): boolean {
+    return value === true || value === "t" || value === "true" || value === 1 || value === "1";
   }
 
   function toPublicSession(row: Record<string, unknown>) {
