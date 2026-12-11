@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Keep the Cloudflare quick tunnel alive and publish the live API URL to dist/servers.json.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CF="${CLOUDFLARED:-/tmp/cloudflared}"
+ORIGIN="${BLAZEHOST_ORIGIN:-http://127.0.0.1:8787}"
+TMUX_CONF="/exec-daemon/tmux.portal.conf"
+SESSION="blazehost-tunnel"
+
+tmux_cmd() {
+  if [[ -f "$TMUX_CONF" ]]; then
+    tmux -f "$TMUX_CONF" "$@"
+  else
+    tmux "$@"
+  fi
+}
+
+ensure_session() {
+  tmux_cmd has-session -t "=$SESSION" 2>/dev/null || tmux_cmd new-session -d -s "$SESSION" -c "$ROOT" -- "${SHELL:-bash}" -l
+}
+
+current_hostname() {
+  curl -sf -m 3 http://127.0.0.1:20241/quicktunnel 2>/dev/null \
+    | sed -n 's/.*"hostname":"\([^"]*\)".*/\1/p' || true
+}
+
+tunnel_ready() {
+  curl -sf -m 3 http://127.0.0.1:20241/ready 2>/dev/null | grep -q '"status":200'
+}
+
+publish_url() {
+  local host="$1"
+  local url="https://${host}"
+  mkdir -p "$ROOT/dist"
+  printf '{\n  "apiBaseUrl": "%s"\n}\n' "$url" > "$ROOT/dist/servers.json"
+  echo "$url" > /tmp/blazehost-api-url
+  echo "published $url"
+}
+
+restart_tunnel() {
+  ensure_session
+  pkill -f '/tmp/cloudflared tunnel' 2>/dev/null || true
+  sleep 1
+  tmux_cmd send-keys -t "$SESSION:0.0" C-c 2>/dev/null || true
+  sleep 1
+  tmux_cmd send-keys -t "$SESSION:0.0" "$CF tunnel --no-autoupdate --url $ORIGIN" C-m
+}
+
+ensure_session
+last=""
+while true; do
+  if ! curl -sf -m 3 "$ORIGIN/health" >/dev/null; then
+    sleep 5
+    continue
+  fi
+  if ! pgrep -f '/tmp/cloudflared tunnel' >/dev/null || ! tunnel_ready; then
+    echo "restarting cloudflared"
+    restart_tunnel
+    for _ in $(seq 1 25); do
+      sleep 1
+      if tunnel_ready; then
+        break
+      fi
+    done
+  fi
+  host="$(current_hostname)"
+  if [[ -n "$host" && "$host" != "$last" ]]; then
+    publish_url "$host"
+    last="$host"
+  fi
+  sleep 20
+done

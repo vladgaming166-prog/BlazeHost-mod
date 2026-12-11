@@ -21,4 +21,11 @@ class EndpointDiscoveryTest {
     void keepsExplicitRemoteUrls() {
         assertEquals("https://api.example", EndpointDiscovery.resolve("https://api.example/"));
     }
+
+    @Test
+    void detectsCloudflareQuickTunnels() {
+        assertTrue(EndpointDiscovery.isEphemeralTunnel("https://processed-cancer-coffee-noble.trycloudflare.com"));
+        assertFalse(EndpointDiscovery.isEphemeralTunnel("https://api.example"));
+        assertFalse(EndpointDiscovery.isEphemeralTunnel("auto"));
+    }
 }
