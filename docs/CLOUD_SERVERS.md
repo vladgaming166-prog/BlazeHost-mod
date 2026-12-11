@@ -13,7 +13,7 @@ Vanilla Minecraft clients join with a normal hostname. BlazeHost is **not** requ
 | Database: `cloud_servers`, collaborators, backups | Implemented |
 | Provisioning (Docker / VM / DNS) | **Not active** until a hosting node is configured |
 
-`GET /v1/cloud/status` reports whether a node is ready. `POST /v1/cloud/servers` returns `501 provisioning_unavailable` and **does not invent** `*.blazemc.host` addresses when Docker or `BLAZEHOST_CLOUD_NODE=1` is missing.
+`GET /v1/cloud/status` reports whether a node is ready. On this API host, Create Server starts a real Java Minecraft process and publishes a public TCP address (via `bore.pub` when possible). Vanilla clients join that address. Set `BLAZEHOST_CLOUD_NODE=0` to disable. It still **does not invent** `*.blazemc.host` DNS names.
 
 ## Hosting node
 

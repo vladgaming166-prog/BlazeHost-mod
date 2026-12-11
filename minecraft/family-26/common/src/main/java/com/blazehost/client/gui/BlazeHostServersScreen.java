@@ -32,45 +32,97 @@ public class BlazeHostServersScreen extends Screen {
         this.addRenderableWidget(Widgets.subtitle(this, this.font, 26, "24/7 cloud servers"));
         this.status = Widgets.subtitle(this, this.font, 42, statusText);
         this.addRenderableWidget(this.status);
-        this.addRenderableWidget(Widgets.button(cx - 100, 58, 200, 20, "CREATE SERVER", b -> this.minecraft.gui.setScreen(new BlazeHostCreateServerScreen(this))));
+        this.addRenderableWidget(Widgets.button(cx - 154, 58, 150, 20, "CREATE SERVER", b -> this.minecraft.gui.setScreen(new BlazeHostCreateServerScreen(this))));
+        this.addRenderableWidget(Widgets.button(cx + 4, 58, 150, 20, "Refresh", b -> {
+            loaded = false;
+            this.rebuildWidgets();
+        }));
         int y = 86;
         if (loaded && servers.isEmpty()) {
-            String detail = statusPayload != null && statusPayload.error != null
-                    ? "Cloud hosting is not provisioned on this API yet."
-                    : "You have no cloud servers.";
-            this.addRenderableWidget(Widgets.subtitle(this, this.font, y, detail));
+            this.addRenderableWidget(Widgets.subtitle(this, this.font, y, "No servers yet. Click CREATE SERVER."));
         }
+        int shown = 0;
         for (CloudServer server : servers) {
-            if (y > this.height - 60) {
+            if (shown >= 4 || y > this.height - 80) {
                 break;
             }
             String line = server.name + "  " + (server.status == null ? "?" : server.status)
                     + (server.hostname != null ? "  " + server.hostname : "");
-            this.addRenderableWidget(Widgets.label(this.font, cx - 150, y, 300, line));
+            this.addRenderableWidget(Widgets.label(this.font, cx - 154, y, 308, truncate(line, 42)));
             y += 16;
+            this.addRenderableWidget(Widgets.button(cx - 154, y, 72, 20, "START", b -> act(() -> BlazeHostClient.get().api().startCloudServer(server.id))));
+            this.addRenderableWidget(Widgets.button(cx - 78, y, 72, 20, "STOP", b -> act(() -> BlazeHostClient.get().api().stopCloudServer(server.id))));
+            this.addRenderableWidget(Widgets.button(cx + 2, y, 80, 20, "COPY IP", b -> copyIp(server)));
+            this.addRenderableWidget(Widgets.button(cx + 86, y, 68, 20, "DELETE", b -> act(() -> BlazeHostClient.get().api().deleteCloudServer(server.id))));
+            y += 24;
+            shown++;
         }
-        this.addRenderableWidget(Widgets.button(cx - 150, this.height - 28, 300, 20, CommonComponents.GUI_DONE.getString(), b -> this.minecraft.gui.setScreen(this.parent)));
+        this.addRenderableWidget(Widgets.button(cx - 154, this.height - 28, 308, 20, CommonComponents.GUI_DONE.getString(), b -> this.minecraft.gui.setScreen(this.parent)));
         if (!loaded) {
-            BlazeHostClient.get().executor().execute(() -> {
-                try {
-                    CloudStatus cloud = BlazeHostClient.get().api().cloudStatus();
-                    List<CloudServer> list = BlazeHostClient.get().api().cloudServers();
-                    this.minecraft.execute(() -> {
-                        statusPayload = cloud;
-                        servers.clear();
-                        servers.addAll(list);
-                        loaded = true;
-                        statusText = cloud.available ? "Hosting node online." : (cloud.error == null ? "Unavailable." : "Needs a hosting node.");
-                        this.rebuildWidgets();
-                    });
-                } catch (ApiException e) {
-                    this.minecraft.execute(() -> {
-                        loaded = true;
-                        statusText = e.getMessage();
-                        this.rebuildWidgets();
-                    });
-                }
-            });
+            reload();
         }
+    }
+
+    private void copyIp(CloudServer server) {
+        String ip = server.hostname == null || server.hostname.isBlank() ? "" : server.hostname;
+        if (ip.isEmpty()) {
+            statusText = "No IP yet — wait for the server to finish starting.";
+            this.rebuildWidgets();
+            return;
+        }
+        try {
+            this.minecraft.keyboardHandler.setClipboard(ip);
+        } catch (Exception ignored) {
+        }
+        statusText = "IP copied: " + ip;
+        this.rebuildWidgets();
+    }
+
+    private void act(Runnable action) {
+        BlazeHostClient.get().executor().execute(() -> {
+            try {
+                action.run();
+                this.minecraft.execute(() -> {
+                    loaded = false;
+                    this.rebuildWidgets();
+                });
+            } catch (ApiException e) {
+                this.minecraft.execute(() -> {
+                    statusText = e.getMessage();
+                    this.rebuildWidgets();
+                });
+            }
+        });
+    }
+
+    private void reload() {
+        BlazeHostClient.get().executor().execute(() -> {
+            try {
+                CloudStatus cloud = BlazeHostClient.get().api().cloudStatus();
+                List<CloudServer> list = BlazeHostClient.get().api().cloudServers();
+                this.minecraft.execute(() -> {
+                    statusPayload = cloud;
+                    servers.clear();
+                    servers.addAll(list);
+                    loaded = true;
+                    if (statusText.startsWith("IP copied")) {
+                        this.rebuildWidgets();
+                        return;
+                    }
+                    statusText = cloud.available ? (list.isEmpty() ? "Ready. Create a server." : list.size() + " server(s).") : "Starting hosting runtime...";
+                    this.rebuildWidgets();
+                });
+            } catch (ApiException e) {
+                this.minecraft.execute(() -> {
+                    loaded = true;
+                    statusText = e.getMessage();
+                    this.rebuildWidgets();
+                });
+            }
+        });
+    }
+
+    private static String truncate(String value, int max) {
+        return value.length() <= max ? value : value.substring(0, max - 1) + "…";
     }
 }

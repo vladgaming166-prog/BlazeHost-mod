@@ -39,17 +39,19 @@ public class BlazeHostCreateServerScreen extends Screen {
         this.description.setHint(Component.literal("Description (optional)"));
         this.description.setMaxLength(200);
         this.addRenderableWidget(this.description);
-        this.addRenderableWidget(CycleButton.<String>builder(value -> Component.literal(value), this.visibility)
+        this.addRenderableWidget(CycleButton.<String>builder(value -> Component.literal(value))
                 .withValues("private", "public")
+                .withInitialValue(this.visibility)
                 .create(cx - 150, y + 84, 300, 20, Component.literal("Visibility"), (b, v) -> this.visibility = v));
-        this.addRenderableWidget(CycleButton.<String>builder(value -> Component.literal(value), this.software)
+        this.addRenderableWidget(CycleButton.<String>builder(value -> Component.literal(value))
                 .withValues("paper", "vanilla", "fabric", "forge", "neoforge")
+                .withInitialValue(this.software)
                 .create(cx - 150, y + 108, 300, 20, Component.literal("Software"), (b, v) -> this.software = v));
         EditBox versionBox = new EditBox(this.font, cx - 150, y + 132, 300, 20, Component.literal("Minecraft version"));
         versionBox.setValue(this.version);
         versionBox.setResponder(text -> this.version = text);
         this.addRenderableWidget(versionBox);
-        this.status = Widgets.subtitle(this, this.font, y + 160, "Vanilla clients join with the public IP. A hosting node is required.");
+        this.status = Widgets.subtitle(this, this.font, y + 160, "Creates a real dedicated server. Vanilla clients join with the IP.");
         this.addRenderableWidget(this.status);
         this.addRenderableWidget(Widgets.button(cx - 150, this.height - 52, 300, 20, busy ? "Creating..." : "Create Server", b -> create()));
         this.addRenderableWidget(Widgets.button(cx - 150, this.height - 28, 300, 20, CommonComponents.GUI_DONE.getString(), b -> this.minecraft.setScreen(this.parent)));

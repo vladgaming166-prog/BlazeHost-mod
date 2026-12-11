@@ -342,6 +342,18 @@ public final class ApiClient {
         return GSON.fromJson(request("POST", "/v1/cloud/servers", body, true), CloudServer.class);
     }
 
+    public void startCloudServer(String id) {
+        request("POST", "/v1/cloud/servers/" + id + "/start", new JsonObject(), true);
+    }
+
+    public void stopCloudServer(String id) {
+        request("POST", "/v1/cloud/servers/" + id + "/stop", new JsonObject(), true);
+    }
+
+    public void deleteCloudServer(String id) {
+        request("DELETE", "/v1/cloud/servers/" + id, null, true);
+    }
+
     public JoinInfo acceptInvite(String id) {
         return GSON.fromJson(request("POST", "/v1/invites/" + id + "/accept", new JsonObject(), true), JoinInfo.class);
     }

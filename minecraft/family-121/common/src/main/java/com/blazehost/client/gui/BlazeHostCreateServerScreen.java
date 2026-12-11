@@ -49,7 +49,7 @@ public class BlazeHostCreateServerScreen extends Screen {
         versionBox.setValue(this.version);
         versionBox.setResponder(text -> this.version = text);
         this.addRenderableWidget(versionBox);
-        this.status = Widgets.subtitle(this, this.font, y + 160, "Vanilla clients join with the public IP. A hosting node is required.");
+        this.status = Widgets.subtitle(this, this.font, y + 160, "Creates a real dedicated server. Vanilla clients join with the IP.");
         this.addRenderableWidget(this.status);
         this.addRenderableWidget(Widgets.button(cx - 150, this.height - 52, 300, 20, busy ? "Creating..." : "Create Server", b -> create()));
         this.addRenderableWidget(Widgets.button(cx - 150, this.height - 28, 300, 20, CommonComponents.GUI_DONE.getString(), b -> this.minecraft.setScreen(this.parent)));

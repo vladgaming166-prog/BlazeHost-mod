@@ -37,8 +37,9 @@ public class BlazeHostConfigScreen extends Screen {
         this.addRenderableWidget(CycleButton.onOffBuilder(config.autoAcceptInvitesFromFriends)
                 .create(cx - 150, y, 300, 20, Component.literal("Auto-accept friend invites"), (b, v) -> config.autoAcceptInvitesFromFriends = v));
         y += 24;
-        this.addRenderableWidget(CycleButton.<Visibility>builder(value -> Component.literal(value.name().toLowerCase()), config.defaultVisibility)
+        this.addRenderableWidget(CycleButton.<Visibility>builder(value -> Component.literal(value.name().toLowerCase()))
                 .withValues(Visibility.PRIVATE, Visibility.PUBLIC)
+                .withInitialValue(config.defaultVisibility)
                 .create(cx - 150, y, 300, 20, Component.literal("Default visibility"), (b, v) -> config.defaultVisibility = v));
         y += 24;
         EditBox max = new EditBox(this.font, cx - 150, y, 300, 20, Component.literal("Default max players"));
@@ -51,8 +52,9 @@ public class BlazeHostConfigScreen extends Screen {
         });
         this.addRenderableWidget(max);
         y += 24;
-        this.addRenderableWidget(CycleButton.<RelayPreference>builder(value -> Component.literal(value.name().toLowerCase().replace('_', ' ')), config.relayPreference)
+        this.addRenderableWidget(CycleButton.<RelayPreference>builder(value -> Component.literal(value.name().toLowerCase().replace('_', ' ')))
                 .withValues(RelayPreference.ALWAYS_RELAY, RelayPreference.RELAY_FALLBACK, RelayPreference.DIRECT_ONLY)
+                .withInitialValue(config.relayPreference)
                 .create(cx - 150, y, 300, 20, Component.literal("Relay preference"), (b, v) -> config.relayPreference = v));
         y += 24;
         this.addRenderableWidget(CycleButton.onOffBuilder(config.sharePresenceLocation)

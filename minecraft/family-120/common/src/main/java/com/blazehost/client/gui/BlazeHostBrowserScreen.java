@@ -41,11 +41,13 @@ public class BlazeHostBrowserScreen extends Screen {
         this.addRenderableWidget(Widgets.button(cx + 104, 30, 50, 20, "Code", b -> this.minecraft.setScreen(new BlazeHostCodeScreen(this))));
         this.addRenderableWidget(CycleButton.onOffBuilder(this.friendsOnly)
                 .create(cx - 154, 54, 120, 20, Component.literal("Friends"), (b, v) -> this.friendsOnly = v));
-        this.addRenderableWidget(CycleButton.<String>builder(value -> Component.literal(value.isEmpty() ? "Any version" : value), this.versionFilter)
+        this.addRenderableWidget(CycleButton.<String>builder(value -> Component.literal(value.isEmpty() ? "Any version" : value))
                 .withValues("", "1.16.5", "1.20.1", "1.21.1", "26.3")
+                .withInitialValue(this.versionFilter)
                 .create(cx - 30, 54, 120, 20, Component.literal("Version"), (b, v) -> this.versionFilter = v));
-        this.addRenderableWidget(CycleButton.<String>builder(value -> Component.literal(value), this.sort)
+        this.addRenderableWidget(CycleButton.<String>builder(value -> Component.literal(value))
                 .withValues("players", "ping")
+                .withInitialValue(this.sort)
                 .create(cx + 94, 54, 60, 20, Component.literal("Sort"), (b, v) -> this.sort = v));
         this.status = Widgets.subtitle(this, this.font, 78, sessions.isEmpty() ? "Press Refresh to load public worlds." : "");
         this.addRenderableWidget(this.status);
