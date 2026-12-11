@@ -13,7 +13,7 @@ public final class EndpointDiscovery {
     public static final String DEFAULT_LOCAL = "http://127.0.0.1:8787";
     public static final String DISCOVERY_URL =
             "https://raw.githubusercontent.com/vladgaming166-prog/BlazeHost-mod/cursor/blazehost-complete-mod-b244/dist/servers.json";
-    public static final String FALLBACK_API = "https://microphone-people-brain-game.trycloudflare.com";
+    public static final String FALLBACK_API = "https://ongoing-diane-rome-doors.trycloudflare.com";
 
     private static final Gson GSON = new Gson();
     private static final HttpClient HTTP = HttpClient.newBuilder()
@@ -73,13 +73,7 @@ public final class EndpointDiscovery {
             remember(trimSlash(FALLBACK_API));
             return lastGood;
         }
-        if (discovered != null && !discovered.isBlank()) {
-            return trimSlash(discovered);
-        }
-        if (FALLBACK_API != null && !FALLBACK_API.isBlank()) {
-            return trimSlash(FALLBACK_API);
-        }
-        return trimSlash(configured == null || configured.isBlank() || isLocalDefault(configured) ? DEFAULT_LOCAL : configured);
+        return DEFAULT_LOCAL;
     }
 
     public static String fetchDiscovery() {

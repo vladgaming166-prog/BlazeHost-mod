@@ -56,12 +56,17 @@ while true; do
   if ! pgrep -f '/tmp/cloudflared tunnel' >/dev/null || ! tunnel_ready; then
     echo "restarting cloudflared"
     restart_tunnel
-    for _ in $(seq 1 25); do
-      sleep 1
+    for _ in $(seq 1 40); do
+      sleep 2
       if tunnel_ready; then
         break
       fi
     done
+    if ! tunnel_ready; then
+      echo "tunnel not ready; waiting before retry"
+      sleep 45
+      continue
+    fi
   fi
   host="$(current_hostname)"
   if [[ -n "$host" && "$host" != "$last" ]]; then
