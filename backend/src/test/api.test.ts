@@ -67,6 +67,8 @@ describe("BlazeHost backend", () => {
     const response = await app.inject({ method: "GET", url: "/" });
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain("BlazeHost Server Manager");
+    expect(response.body).toContain("File manager");
+    expect(response.body).toContain("join code");
     expect(response.body).toContain("Login or register");
     expect(response.body).not.toContain("githubusercontent.com");
     expect(response.body).not.toContain("servers.json");
@@ -758,6 +760,50 @@ describe("BlazeHost social and cloud", () => {
     expect(created.statusCode).toBe(501);
     expect(created.json().code).toBe("provisioning_unavailable");
     expect(created.json().hostname).toBeUndefined();
+  });
+
+  it("keeps cloud files on the owning account", async () => {
+    const owner = await register("FileOwner");
+    const other = await register("FileOther");
+    const inserted = await db.query<{ id: string }>(
+      `INSERT INTO cloud_servers (owner_id, name, visibility, software, mc_version, status)
+       VALUES ($1,'Files','private','vanilla','1.21.11','offline') RETURNING id`,
+      [owner.user.id],
+    );
+    const id = inserted.rows[0].id;
+    const denied = await app.inject({
+      method: "GET",
+      url: `/v1/cloud/servers/${id}/files`,
+      headers: { authorization: `Bearer ${other.token}` },
+    });
+    expect(denied.statusCode).toBe(404);
+    const listed = await app.inject({
+      method: "GET",
+      url: `/v1/cloud/servers/${id}/files`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().entries).toEqual([]);
+    const saved = await app.inject({
+      method: "PUT",
+      url: `/v1/cloud/servers/${id}/files/content`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { path: "ops.json", content: "[]\n" },
+    });
+    expect(saved.statusCode).toBe(200);
+    const otherWrite = await app.inject({
+      method: "PUT",
+      url: `/v1/cloud/servers/${id}/files/content`,
+      headers: { authorization: `Bearer ${other.token}` },
+      payload: { path: "ops.json", content: "stolen" },
+    });
+    expect(otherWrite.statusCode).toBe(404);
+    const traversal = await app.inject({
+      method: "GET",
+      url: `/v1/cloud/servers/${id}/files?path=../..`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(traversal.statusCode).toBe(400);
   });
 
   it("requires auth for the cloud console", async () => {

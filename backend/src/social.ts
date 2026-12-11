@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Db } from "./db.js";
 import { normalizeUsername } from "./crypto.js";
 import type { EventHub } from "./events.js";
+import { hitLimit } from "./rate.js";
 
 export interface SocialUser {
   id: string;
@@ -15,20 +16,6 @@ export interface SocialContext {
   authenticate: (request: FastifyRequest) => Promise<SocialUser>;
   acceptedFriendIds: (userId: string) => Promise<Set<string>>;
   httpError: (status: number, message: string) => Error;
-}
-
-const messageHits = new Map<string, number[]>();
-
-function tooMany(key: string, max: number, windowMs: number): boolean {
-  const now = Date.now();
-  const hits = (messageHits.get(key) ?? []).filter((time) => now - time < windowMs);
-  if (hits.length >= max) {
-    messageHits.set(key, hits);
-    return true;
-  }
-  hits.push(now);
-  messageHits.set(key, hits);
-  return false;
 }
 
 async function settingsFor(db: Db, userId: string) {
@@ -301,7 +288,7 @@ export async function registerSocial(app: FastifyInstance, ctx: SocialContext): 
 
   app.post("/v1/messages", async (request, reply) => {
     const user = await authenticate(request);
-    if (tooMany(`msg:${user.id}`, 40, 60_000)) {
+    if (await hitLimit(db, `msg:${user.id}`, 40, 60_000)) {
       return reply.code(429).send({ code: "rate_limited", error: "You are sending messages too quickly." });
     }
     const body = z.object({ username: z.string(), body: z.string().min(1).max(4000) }).parse(request.body);

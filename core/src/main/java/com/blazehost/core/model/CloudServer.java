@@ -21,6 +21,8 @@ public final class CloudServer {
     public String region;
     @SerializedName("hostname")
     public String hostname;
+    @SerializedName("joinCode")
+    public String joinCode;
     @SerializedName("status")
     public String status;
     @SerializedName("errorMessage")

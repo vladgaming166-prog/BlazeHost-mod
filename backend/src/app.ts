@@ -17,6 +17,7 @@ import { RelayAdmin } from "./relay.js";
 import { WsRelay } from "./wsRelay.js";
 import { registerSocial } from "./social.js";
 import { registerCloud } from "./cloud.js";
+import { clearHits, hitLimit } from "./rate.js";
 
 export interface AppOptions {
   db: Db;
@@ -177,43 +178,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.get("/health", async () => ({ ok: true, service: "blazehost-backend" }));
 
-  const registerHits = new Map<string, number[]>();
-  const loginHits = new Map<string, number[]>();
-
-  function tooManyHits(bucket: Map<string, number[]>, key: string, max: number, windowMs: number, record: boolean): boolean {
-    const now = Date.now();
-    const hits = (bucket.get(key) ?? []).filter((time) => now - time < windowMs);
-    if (hits.length >= max) {
-      bucket.set(key, hits);
-      return true;
-    }
-    if (record) {
-      hits.push(now);
-      bucket.set(key, hits);
-    } else {
-      bucket.set(key, hits);
-    }
-    return false;
-  }
-
-  function allowRegister(ip: string): boolean {
-    return !tooManyHits(registerHits, ip, 8, 10 * 60 * 1000, true);
-  }
-
-  function loginBlocked(ip: string, usernameKey: string): boolean {
-    return (
-      tooManyHits(loginHits, `ip:${ip}`, loginMaxAttempts, loginWindowMs, false) ||
-      tooManyHits(loginHits, `user:${usernameKey}`, loginMaxAttempts, loginWindowMs, false)
-    );
-  }
-
-  function recordLoginFailure(ip: string, usernameKey: string): void {
-    tooManyHits(loginHits, `ip:${ip}`, loginMaxAttempts, loginWindowMs, true);
-    tooManyHits(loginHits, `user:${usernameKey}`, loginMaxAttempts, loginWindowMs, true);
-  }
-
   app.post("/v1/auth/register", async (request, reply) => {
-    if (!allowRegister(request.ip)) {
+    if (await hitLimit(options.db, `register:${request.ip}`, 8, 10 * 60 * 1000)) {
       return reply.code(429).send({ code: "rate_limited", error: "Too many accounts from this address. Try again later." });
     }
     const body = registerSchema.parse(request.body);
@@ -259,7 +225,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post("/v1/auth/login", async (request, reply) => {
     const body = loginSchema.parse(request.body);
     const usernameKey = normalizeUsername(body.username);
-    if (loginBlocked(request.ip, usernameKey)) {
+    if (
+      await hitLimit(options.db, `login-ip:${request.ip}`, loginMaxAttempts, loginWindowMs, false) ||
+      await hitLimit(options.db, `login-user:${usernameKey}`, loginMaxAttempts, loginWindowMs, false)
+    ) {
       return reply.code(429).send({ code: "rate_limited", error: "Too many sign-in attempts. Try again later." });
     }
     const result = await options.db.query<AuthedUser & { password_hash: string; password_salt: string }>(
@@ -272,10 +241,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       ? await verifyPassword(body.password, user.password_hash, user.password_salt)
       : await verifyPassword(body.password, dummyPassword.hash, dummyPassword.salt);
     if (!user || !passwordOk) {
-      recordLoginFailure(request.ip, usernameKey);
+      await hitLimit(options.db, `login-ip:${request.ip}`, loginMaxAttempts, loginWindowMs, true);
+      await hitLimit(options.db, `login-user:${usernameKey}`, loginMaxAttempts, loginWindowMs, true);
       return reply.code(401).send({ code: "invalid_credentials", error: "Incorrect username or password." });
     }
-    loginHits.delete(`user:${usernameKey}`);
+    await clearHits(options.db, `login-user:${usernameKey}`);
     const token = randomToken();
     await options.db.query(
       `INSERT INTO auth_sessions (user_id, token_hash, expires_at) VALUES ($1,$2, NOW() + INTERVAL '30 days')`,
@@ -568,6 +538,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
   app.post("/v1/sessions/join", async (request, reply) => {
     const user = await authenticate(request);
+    if (await hitLimit(options.db, `join:${user.id}`, 20, 60 * 1000) || await hitLimit(options.db, `join-ip:${request.ip}`, 40, 60 * 1000)) {
+      return reply.code(429).send({ code: "rate_limited", error: "Too many join attempts. Try again in a minute." });
+    }
     const body = z.object({ code: z.string().optional(), sessionId: z.string().optional() }).parse(request.body);
     await expireStaleSessions();
     let sessionRow;
@@ -1029,6 +1002,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     events,
     authenticate,
     acceptedFriendIds,
+    wsRelay,
+    apiPort: Number(process.env.PORT ?? 8787),
   });
 
   if (!websockets) {
@@ -1177,7 +1152,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   async function expireStaleSessions(): Promise<void> {
     await options.db.query(
       `UPDATE host_sessions SET status = 'stopped', stopped_at = NOW()
-       WHERE status IN ('starting','live') AND last_heartbeat_at < NOW() - INTERVAL '10 minutes'`,
+       WHERE status IN ('starting','live') AND last_heartbeat_at < NOW() - INTERVAL '10 minutes'
+         AND id NOT IN (SELECT id FROM cloud_servers WHERE deleted_at IS NULL AND status IN ('online','provisioning'))`,
     );
   }
 

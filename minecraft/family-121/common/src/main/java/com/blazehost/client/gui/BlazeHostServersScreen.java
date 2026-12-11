@@ -47,6 +47,7 @@ public class BlazeHostServersScreen extends Screen {
                 break;
             }
             String line = server.name + "  " + (server.status == null ? "?" : server.status)
+                    + (server.joinCode != null && !server.joinCode.isBlank() ? "  code " + server.joinCode : "")
                     + (server.hostname != null ? "  " + server.hostname : "");
             this.addRenderableWidget(Widgets.label(this.font, cx - 154, y, 308, truncate(line, 42)));
             y += 16;
@@ -65,9 +66,11 @@ public class BlazeHostServersScreen extends Screen {
     }
 
     private void copyIp(CloudServer server) {
-        String ip = server.hostname == null || server.hostname.isBlank() ? "" : server.hostname;
+        String ip = server.joinCode != null && !server.joinCode.isBlank()
+                ? server.joinCode
+                : (server.hostname == null || server.hostname.isBlank() ? "" : server.hostname);
         if (ip.isEmpty()) {
-            statusText = "No IP yet — wait for the server to finish starting.";
+            statusText = "No join code yet — wait for the server to finish starting.";
             this.rebuildWidgets();
             return;
         }
@@ -75,7 +78,7 @@ public class BlazeHostServersScreen extends Screen {
             this.minecraft.keyboardHandler.setClipboard(ip);
         } catch (Exception ignored) {
         }
-        statusText = "IP copied: " + ip;
+        statusText = "Copied: " + ip;
         this.rebuildWidgets();
     }
 

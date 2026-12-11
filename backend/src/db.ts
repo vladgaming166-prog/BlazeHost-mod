@@ -172,6 +172,15 @@ CREATE TABLE IF NOT EXISTS cloud_backups (
     size_bytes INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS app_kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS rate_hits (
+    bucket TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS rate_hits_bucket_time ON rate_hits (bucket, created_at);
 `;
 
 export type QueryResult<T> = { rows: T[] };
@@ -234,6 +243,7 @@ const SCHEMA_PATCHES = [
   `ALTER TABLE presence ADD COLUMN IF NOT EXISTS hosting BOOLEAN NOT NULL DEFAULT FALSE`,
   `ALTER TABLE invites ADD COLUMN IF NOT EXISTS session_id UUID`,
   `ALTER TABLE invites ADD COLUMN IF NOT EXISTS invite_kind TEXT NOT NULL DEFAULT 'address'`,
+  `ALTER TABLE cloud_servers ADD COLUMN IF NOT EXISTS join_code TEXT`,
 ];
 
 export async function migrate(db: Db): Promise<void> {
