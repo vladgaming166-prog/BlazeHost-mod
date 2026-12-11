@@ -68,6 +68,9 @@ describe("BlazeHost backend", () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain("BlazeHost Server Manager");
     expect(response.body).toContain("Login or register");
+    expect(response.body).not.toContain("githubusercontent.com");
+    expect(response.body).not.toContain("servers.json");
+    expect(response.body).not.toContain("apiBase");
   });
 
   it("rejects duplicate usernames and keeps passwords out of responses", async () => {

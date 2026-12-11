@@ -64,6 +64,13 @@ export async function registerCloud(app: FastifyInstance, ctx: CloudContext): Pr
         available: false,
       });
     }
+    const existing = await db.query(
+      `SELECT COUNT(*)::int AS n FROM cloud_servers WHERE owner_id = $1 AND deleted_at IS NULL`,
+      [user.id],
+    );
+    if (Number((existing.rows[0] as { n: number }).n) >= 4) {
+      return reply.code(429).send({ code: "server_limit", error: "You can have at most 4 cloud servers." });
+    }
     const software = body.software === "paper" ? "paper" : "vanilla";
     const ramMb = body.ramMb ?? 1024;
     const inserted = await db.query(

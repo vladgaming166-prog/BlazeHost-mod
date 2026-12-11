@@ -210,18 +210,18 @@ class PostgresDb implements Db {
 export async function openDb(databaseUrl?: string): Promise<Db> {
   const url = (databaseUrl ?? process.env.DATABASE_URL ?? "").trim();
   if (url.startsWith("postgres")) {
-    try {
-      const local = /localhost|127\.0\.0\.1/.test(url);
-      const sql = postgres(url, {
-        max: 5,
-        idle_timeout: 20,
-        connect_timeout: 8,
-        ssl: local ? false : "require",
-      });
-      return new PostgresDb(sql);
-    } catch {
-      // Fall through to the embedded database so the status page still loads.
-    }
+    const local = /localhost|127\.0\.0\.1/.test(url);
+    const sql = postgres(url, {
+      max: 5,
+      idle_timeout: 20,
+      connect_timeout: 8,
+      ssl: local ? false : "require",
+    });
+    await sql`select 1`;
+    return new PostgresDb(sql);
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("DATABASE_URL is required in production.");
   }
   const dataDir = process.env.PGLITE_DATA_DIR?.trim();
   const client = dataDir ? new PGlite(dataDir) : new PGlite();

@@ -166,7 +166,10 @@ async function startProcess(
   port: number,
   ramMb: number,
 ): Promise<string> {
-  const ram = Math.max(512, Math.min(2048, ramMb || 1024));
+  if (running.size >= 4) {
+    throw new Error("This host already has 4 Minecraft processes running.");
+  }
+  const ram = Math.max(512, Math.min(1024, ramMb || 1024));
   const child = spawn("java", [`-Xms${ram}M`, `-Xmx${ram}M`, "-jar", jar.path, "nogui"], {
     cwd: dir,
     stdio: ["pipe", "pipe", "pipe"],

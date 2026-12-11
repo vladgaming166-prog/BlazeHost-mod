@@ -32,7 +32,7 @@ export const LANDING_HTML = `<!doctype html>
       <div id="who" class="muted">Sign in with your Minecraft-mod username</div>
     </header>
     <main>
-      <p class="muted">This panel talks to the same BlazeHost API the Minecraft mod uses. It does not replace in-game hosting. Keep the mod API URL on auto.</p>
+      <p class="muted">This panel talks only to this site. Register or log in here, then create a server and type console commands.</p>
       <section id="auth" class="card">
         <p>Login or register</p>
         <input id="username" autocomplete="username" placeholder="Username"/>
@@ -74,8 +74,6 @@ export const LANDING_HTML = `<!doctype html>
       </section>
     </main>
     <script>
-      const DISCOVERY = "https://raw.githubusercontent.com/vladgaming166-prog/BlazeHost-mod/cursor/blazehost-complete-mod-b244/dist/servers.json";
-      let apiBase = "";
       let token = localStorage.getItem("blazehostToken") || "";
       let activeId = "";
       let pollTimer = 0;
@@ -85,24 +83,11 @@ export const LANDING_HTML = `<!doctype html>
         return String(value == null ? "" : value)
           .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       }
-      function isLocalApiHost() {
-        var h = location.hostname;
-        return h === "127.0.0.1" || h === "localhost" || h.endsWith(".trycloudflare.com");
-      }
-      async function resolveApi() {
-        if (isLocalApiHost()) {
-          apiBase = "";
-          return;
-        }
-        var res = await fetch(DISCOVERY + "?t=" + Date.now());
-        var json = await res.json();
-        apiBase = String(json.apiBaseUrl || "").replace(/\\/$/, "");
-      }
       async function api(method, path, body, auth) {
         var headers = { "Accept": "application/json" };
         if (auth && token) headers.Authorization = "Bearer " + token;
         if (body) headers["Content-Type"] = "application/json";
-        var res = await fetch(apiBase + path, {
+        var res = await fetch(path, {
           method: method,
           headers: headers,
           body: body ? JSON.stringify(body) : undefined
@@ -220,15 +205,11 @@ export const LANDING_HTML = `<!doctype html>
       $("consoleIn").addEventListener("keydown", function (event) {
         if (event.key === "Enter") $("sendBtn").click();
       });
-      resolveApi().then(function () {
-        if (token) {
-          api("GET", "/v1/me", null, true).then(function (user) {
-            setSession({ token: token, user: user });
-          }).catch(function () { setSession(null); });
-        }
-      }).catch(function (e) {
-        $("authStatus").textContent = e.message || "Could not reach BlazeHost.";
-      });
+      if (token) {
+        api("GET", "/v1/me", null, true).then(function (user) {
+          setSession({ token: token, user: user });
+        }).catch(function () { setSession(null); });
+      }
     </script>
   </body>
 </html>`;
