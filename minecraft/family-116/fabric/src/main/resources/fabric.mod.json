@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "blazehost",
+  "version": "${version}",
+  "name": "BlazeHost",
+  "description": "Host singleplayer worlds, join with access codes, and invite friends without a dedicated Minecraft server.",
+  "authors": ["BlazeHost"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": { "client": ["com.blazehost.fabric.BlazeHostFabricClient"] },
+  "mixins": ["blazehost.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.12.0",
+    "minecraft": "1.16.5",
+    "java": ">=17"
+  }
+}

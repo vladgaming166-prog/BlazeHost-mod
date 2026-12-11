@@ -1,0 +1,27 @@
+modLoader = "javafml"
+loaderVersion = "[4,)"
+license = "MIT"
+
+[[mods]]
+modId = "blazehost"
+version = "${version}"
+displayName = "BlazeHost"
+description = "Host singleplayer worlds, join with access codes, and invite friends without a dedicated Minecraft server."
+authors = "BlazeHost"
+
+[[mixins]]
+config = "blazehost.mixins.json"
+
+[[dependencies.blazehost]]
+modId = "neoforge"
+mandatory = true
+versionRange = "[21.1,)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.blazehost]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.21.1]"
+ordering = "NONE"
+side = "BOTH"
