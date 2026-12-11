@@ -13,7 +13,7 @@ Vanilla Minecraft clients join with a normal hostname. BlazeHost is **not** requ
 | Database: `cloud_servers`, collaborators, backups | Implemented |
 | Provisioning (Docker / VM / DNS) | **Not active** until a hosting node is configured |
 
-`GET /v1/cloud/status` reports whether a node is ready. On this API host, Create Server starts a real Java Minecraft process and publishes a public TCP address (via `bore.pub` when possible). Vanilla clients join that address. Set `BLAZEHOST_CLOUD_NODE=0` to disable. It still **does not invent** `*.blazemc.host` DNS names.
+`GET /v1/cloud/status` reports whether a node is ready. Java hosting is off unless `BLAZEHOST_CLOUD_NODE=1` on a dedicated API host (never the published Grok Build app). Processes bind `127.0.0.1` unless you also set `BLAZEHOST_CLOUD_BIND=0.0.0.0` and `BLAZEHOST_CLOUD_PUBLIC_HOST`. It still **does not invent** `*.blazemc.host` DNS names.
 
 ## Hosting node
 
@@ -25,7 +25,7 @@ Run a dedicated machine (not the Minecraft client):
 
 ```bash
 export BLAZEHOST_CLOUD_NODE=1
-export BLAZEHOST_CLOUD_DOMAIN=blazemc.host
+export BLAZEHOST_CLOUD_BIND=127.0.0.1
 export BLAZEHOST_CLOUD_DATA_DIR=/var/lib/blazehost/servers
 # never put these in the Minecraft mod
 export DATABASE_URL=postgres://...

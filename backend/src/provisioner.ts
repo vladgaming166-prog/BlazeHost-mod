@@ -37,7 +37,10 @@ export function provisionerEnabled(): boolean {
   if (process.env.VITEST) {
     return false;
   }
-  if (process.env.BLAZEHOST_CLOUD_NODE === "0") {
+  if (process.env.CURSOR_APP_ID) {
+    return false;
+  }
+  if (process.env.BLAZEHOST_CLOUD_NODE !== "1") {
     return false;
   }
   try {
@@ -58,7 +61,7 @@ export function cloudRuntimeStatus() {
     hostnameDomain: process.env.BLAZEHOST_CLOUD_DOMAIN ?? "direct",
     error: enabled
       ? null
-      : "Cloud servers need Java on the API host. Set BLAZEHOST_CLOUD_DATA_DIR and do not set BLAZEHOST_CLOUD_NODE=0.",
+      : "Dedicated Java hosting is off on this API. Set BLAZEHOST_CLOUD_NODE=1 only on a host you intend to run Minecraft processes.",
     plans: [
       { id: "starter", ramMb: 1024, cpuMillis: 1000, maxPlayers: 20, storageGb: 10 },
     ],
@@ -73,22 +76,7 @@ export async function provisionServer(request: ProvisionRequest): Promise<Provis
   const jar = await downloadServerJar(dir, request.software, request.mcVersion);
   const port = await allocatePort();
   writeFileSync(join(dir, "eula.txt"), "eula=true\n");
-  writeFileSync(
-    join(dir, "server.properties"),
-    [
-      `motd=${request.motd ?? request.name}`,
-      `server-port=${port}`,
-      `max-players=${request.maxPlayers}`,
-      "online-mode=false",
-      "spawn-protection=0",
-      "enable-status=true",
-      "sync-chunk-writes=true",
-      "white-list=false",
-      "difficulty=normal",
-      "view-distance=8",
-      "simulation-distance=6",
-    ].join("\n") + "\n",
-  );
+  writeFileSync(join(dir, "server.properties"), serverProperties(request, port));
   const hostname = await startProcess(request.id, dir, jar, port, request.ramMb);
   return { hostname, port, software: jar.software, mcVersion: jar.version };
 }
@@ -105,7 +93,16 @@ export async function startServer(id: string, software: string, mcVersion: strin
   const port = existingPort > 0 ? existingPort : await allocatePort();
   if (!existingPort) {
     writeFileSync(join(dir, "eula.txt"), "eula=true\n");
-    writeFileSync(join(dir, "server.properties"), `server-port=${port}\nmax-players=20\nonline-mode=false\n`);
+    writeFileSync(join(dir, "server.properties"), serverProperties({
+      id,
+      name: "World",
+      software,
+      mcVersion,
+      maxPlayers: 20,
+      ramMb,
+    }, port));
+  } else {
+    writeFileSync(join(dir, "server.properties"), applyBindAddress(props, port));
   }
   const hostname = await startProcess(id, dir, jar, port, ramMb);
   return { hostname, port, software: jar.software, mcVersion: jar.version };
@@ -166,8 +163,8 @@ async function startProcess(
   port: number,
   ramMb: number,
 ): Promise<string> {
-  if (running.size >= 4) {
-    throw new Error("This host already has 4 Minecraft processes running.");
+  if (running.size >= 2) {
+    throw new Error("This host already has 2 Minecraft processes running.");
   }
   const ram = Math.max(512, Math.min(1024, ramMb || 1024));
   const child = spawn("java", [`-Xms${ram}M`, `-Xmx${ram}M`, "-jar", jar.path, "nogui"], {
@@ -199,79 +196,49 @@ async function startProcess(
   return hostname;
 }
 
+function bindHost(): string {
+  const value = process.env.BLAZEHOST_CLOUD_BIND?.trim() || "127.0.0.1";
+  return value === "0.0.0.0" ? "0.0.0.0" : "127.0.0.1";
+}
+
+function serverProperties(request: ProvisionRequest, port: number): string {
+  const lines = [
+    `motd=${request.motd ?? request.name}`,
+    `server-port=${port}`,
+    `max-players=${request.maxPlayers}`,
+    "online-mode=false",
+    "spawn-protection=0",
+    "enable-status=true",
+    "white-list=false",
+    "difficulty=normal",
+    "view-distance=8",
+    "simulation-distance=6",
+  ];
+  if (bindHost() === "127.0.0.1") {
+    lines.push("server-ip=127.0.0.1");
+  }
+  return lines.join("\n") + "\n";
+}
+
 async function publishAddress(port: number): Promise<string> {
   const explicit = process.env.BLAZEHOST_CLOUD_PUBLIC_HOST?.trim();
-  if (explicit) {
-    return `${explicit}:${port}`;
-  }
-  const tunneled = await tryBore(port);
-  if (tunneled) {
-    return tunneled;
-  }
-  try {
-    const ip = (await fetch("https://api.ipify.org", { signal: AbortSignal.timeout(4000) })).text();
-    const host = (await ip).trim();
-    if (host) {
-      return `${host}:${port}`;
-    }
-  } catch {
-    /* fall through */
+  if (explicit && bindHost() === "0.0.0.0") {
+    return `${explicit.replace(/^https?:\/\//, "").split("/")[0]}:${port}`;
   }
   return `127.0.0.1:${port}`;
 }
 
-async function tryBore(port: number): Promise<string | null> {
-  const bin = await ensureBore();
-  if (!bin) {
-    return null;
+function applyBindAddress(props: string, port: number): string {
+  let next = props.replace(/^server-ip=.*$/gm, "").replace(/\n+$/, "\n");
+  if (!/^server-port=/m.test(next)) {
+    next += `server-port=${port}\n`;
+  } else {
+    next = next.replace(/^server-port=\d+/m, `server-port=${port}`);
   }
-  return new Promise((resolve) => {
-    const child = spawn(bin, ["local", String(port), "--to", "bore.pub"], { stdio: ["ignore", "pipe", "pipe"] });
-    const timer = setTimeout(() => {
-      child.kill();
-      resolve(null);
-    }, 12000);
-    const onData = (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      const match = text.match(/bore\.pub:(\d+)/) || text.match(/listening at ([^\s]+)/i);
-      if (match) {
-        clearTimeout(timer);
-        const value = match[1].includes("bore.pub") ? match[1] : `bore.pub:${match[1]}`;
-        resolve(value.replace(/^https?:\/\//, ""));
-      }
-    };
-    child.stdout.on("data", onData);
-    child.stderr.on("data", onData);
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
-  });
-}
-
-async function ensureBore(): Promise<string | null> {
-  const local = join(dataRoot(), "bin", "bore");
-  if (existsSync(local)) {
-    return local;
+  if (bindHost() === "127.0.0.1") {
+    next += "server-ip=127.0.0.1\n";
   }
-  try {
-    mkdirSync(join(dataRoot(), "bin"), { recursive: true });
-    const url = "https://github.com/ekzhang/bore/releases/download/v0.5.2/bore-v0.5.2-x86_64-unknown-linux-musl.tar.gz";
-    const response = await fetch(url);
-    if (!response.ok) {
-      return null;
-    }
-    const tarPath = join(dataRoot(), "bin", "bore.tgz");
-    await pipeline(Readable.fromWeb(response.body as never), createWriteStream(tarPath));
-    execFileSync("tar", ["-xzf", tarPath, "-C", join(dataRoot(), "bin")], { timeout: 15000 });
-    if (existsSync(local)) {
-      execFileSync("chmod", ["+x", local]);
-      return local;
-    }
-  } catch {
-    return null;
-  }
-  return existsSync(local) ? local : null;
+  return next;
 }
 
 async function downloadServerJar(
@@ -346,7 +313,7 @@ async function saveUrl(url: string, path: string): Promise<void> {
 function allocatePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
-    server.listen(0, "0.0.0.0", () => {
+    server.listen(0, bindHost(), () => {
       const address = server.address();
       const port = typeof address === "object" && address ? address.port : 0;
       server.close((error) => {

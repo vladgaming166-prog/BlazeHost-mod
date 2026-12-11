@@ -38,7 +38,7 @@ const createSchema = z.object({
   mcVersion: z.string().min(1).max(32),
   maxPlayers: z.number().int().min(2).max(80).default(20),
   region: z.string().min(1).max(32).default("auto"),
-  ramMb: z.number().int().min(512).max(8192).optional(),
+  ramMb: z.number().int().min(512).max(1024).optional(),
 });
 
 export async function registerCloud(app: FastifyInstance, ctx: CloudContext): Promise<void> {
@@ -68,8 +68,8 @@ export async function registerCloud(app: FastifyInstance, ctx: CloudContext): Pr
       `SELECT COUNT(*)::int AS n FROM cloud_servers WHERE owner_id = $1 AND deleted_at IS NULL`,
       [user.id],
     );
-    if (Number((existing.rows[0] as { n: number }).n) >= 4) {
-      return reply.code(429).send({ code: "server_limit", error: "You can have at most 4 cloud servers." });
+    if (Number((existing.rows[0] as { n: number }).n) >= 2) {
+      return reply.code(429).send({ code: "server_limit", error: "You can have at most 2 cloud servers." });
     }
     const software = body.software === "paper" ? "paper" : "vanilla";
     const ramMb = body.ramMb ?? 1024;

@@ -5,10 +5,8 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,7 +33,7 @@ public final class EventSocket implements AutoCloseable {
             return;
         }
         try {
-            String url = api.websocketUrl() + "?token=" + URLEncoder.encode(token, StandardCharsets.UTF_8);
+            String url = api.websocketUrl();
             HttpClient http = HttpClient.newBuilder()
                     .version(HttpClient.Version.HTTP_1_1)
                     .connectTimeout(Duration.ofSeconds(8))

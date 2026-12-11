@@ -393,21 +393,24 @@ describe("BlazeHost websocket relay fallback", () => {
     expect(join.statusCode).toBe(200);
 
     const guest = new WebSocket(
-      `ws://127.0.0.1:${port}/v1/relay?role=guest&session=${hosted.json().id}&token=${encodeURIComponent(guestUser.json().token)}`,
+      `ws://127.0.0.1:${port}/v1/relay?role=guest&session=${hosted.json().id}`,
+      { headers: { Authorization: `Bearer ${guestUser.json().token}` } },
     );
     await waitOpen(guest);
     const handshake = Buffer.from([0x10, 0x00, 0x09, 0x31, 0x32, 0x37, 0x2e, 0x30, 0x2e, 0x30, 0x2e, 0x31]);
     guest.send(handshake, { binary: true });
 
     const hostWs = new WebSocket(
-      `ws://127.0.0.1:${port}/v1/relay?role=host&session=${hosted.json().id}&token=${encodeURIComponent(hosted.json().hostRelayToken)}`,
+      `ws://127.0.0.1:${port}/v1/relay?role=host&session=${hosted.json().id}`,
+      { headers: { Authorization: `Bearer ${hosted.json().hostRelayToken}` } },
     );
     const openLine = await waitText(hostWs);
     expect(openLine.startsWith("OPEN ")).toBe(true);
     const connId = openLine.slice(5).trim();
 
     const data = new WebSocket(
-      `ws://127.0.0.1:${port}/v1/relay?role=data&session=${hosted.json().id}&conn=${connId}&token=${encodeURIComponent(hosted.json().hostRelayToken)}`,
+      `ws://127.0.0.1:${port}/v1/relay?role=data&session=${hosted.json().id}&conn=${connId}`,
+      { headers: { Authorization: `Bearer ${hosted.json().hostRelayToken}` } },
     );
     const fromGuest = await waitBinary(data);
     expect(Buffer.from(fromGuest).equals(handshake)).toBe(true);
@@ -419,6 +422,48 @@ describe("BlazeHost websocket relay fallback", () => {
     guest.close();
     data.close();
     hostWs.close();
+    await app.close();
+    await db.close();
+  });
+
+  it("does not accept websocket tokens from the query string", async () => {
+    const db = await openDb();
+    await migrate(db);
+    const app = await buildApp({
+      db,
+      relay: {
+        allocate: async () => {
+          throw new Error("relay down");
+        },
+        lookup: async () => null,
+        release: async () => undefined,
+      } as unknown as RelayAdmin,
+      relayPublicHost: "127.0.0.1",
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const address = app.server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const host = await app.inject({
+      method: "POST",
+      url: "/v1/auth/register",
+      payload: { username: "QueryHost", password: "password123", accountKind: "offline" },
+    });
+    const hosted = await app.inject({
+      method: "POST",
+      url: "/v1/sessions/host",
+      headers: { authorization: `Bearer ${host.json().token}` },
+      payload: { visibility: "public", worldName: "QueryWorld", mcVersion: "26.3", protocolVersion: 777 },
+    });
+    const denied = new WebSocket(
+      `ws://127.0.0.1:${port}/v1/relay?role=host&session=${hosted.json().id}&token=${encodeURIComponent(hosted.json().hostRelayToken)}`,
+    );
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("query-token websocket stayed open")), 3000);
+      denied.once("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
     await app.close();
     await db.close();
   });
@@ -434,6 +479,10 @@ function waitOpen(socket: WebSocket, timeoutMs = 5_000): Promise<void> {
     socket.once("open", () => {
       clearTimeout(timer);
       resolve();
+    });
+    socket.once("close", () => {
+      clearTimeout(timer);
+      reject(new Error("websocket closed before open"));
     });
     socket.once("error", (error) => {
       clearTimeout(timer);

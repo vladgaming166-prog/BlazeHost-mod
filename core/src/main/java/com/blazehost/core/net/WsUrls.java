@@ -26,9 +26,6 @@ public final class WsUrls {
         url.append(relayUrl != null && relayUrl.contains("?") ? '&' : '?');
         url.append("role=").append(enc(role));
         url.append("&session=").append(enc(session));
-        if (token != null && !token.isBlank()) {
-            url.append("&token=").append(enc(token));
-        }
         if (conn != null && !conn.isBlank()) {
             url.append("&conn=").append(enc(conn));
         }

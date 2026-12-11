@@ -129,14 +129,6 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return undefined;
   }
 
-  function queryToken(request: FastifyRequest): string | undefined {
-    const query = request.query as { token?: string };
-    if (typeof query?.token === "string" && query.token.trim()) {
-      return query.token.trim();
-    }
-    return undefined;
-  }
-
   async function authenticate(request: FastifyRequest, raw = bearerFromHeader(request)): Promise<AuthedUser> {
     if (!raw) {
       throw httpError(401, "Sign in to BlazeHost first.");
@@ -1071,7 +1063,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const query = request.query as { role?: string; session?: string; conn?: string };
     const session = query.session ?? "";
     const role = query.role ?? "";
-    const token = bearerFromHeader(request) ?? queryToken(request) ?? "";
+    const token = bearerFromHeader(request) ?? "";
     if (!session || !token || !role) {
       socket.close();
       await waitUntilClosed(socket);
@@ -1114,7 +1106,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.get("/v1/ws", { websocket: true }, async (socket, request) => {
     keepWebsocket(request);
     try {
-      const user = await authenticate(request, bearerFromHeader(request) ?? queryToken(request));
+      const user = await authenticate(request, bearerFromHeader(request));
       const unsubscribe = events.subscribe(user.id, socket);
       socket.send(JSON.stringify({ type: "hello", payload: { username: user.username } }));
       socket.on("close", () => unsubscribe());
