@@ -354,6 +354,26 @@ public final class ApiClient {
         request("DELETE", "/v1/cloud/servers/" + id, null, true);
     }
 
+    public List<String> cloudConsole(String id) {
+        JsonObject json = request("GET", "/v1/cloud/servers/" + id + "/console", null, true);
+        List<String> lines = new ArrayList<>();
+        JsonArray array = json.getAsJsonArray("lines");
+        if (array != null) {
+            for (JsonElement el : array) {
+                if (el != null && !el.isJsonNull()) {
+                    lines.add(el.getAsString());
+                }
+            }
+        }
+        return lines;
+    }
+
+    public void sendCloudCommand(String id, String command) {
+        JsonObject body = new JsonObject();
+        body.addProperty("command", command);
+        request("POST", "/v1/cloud/servers/" + id + "/console", body, true);
+    }
+
     public JoinInfo acceptInvite(String id) {
         return GSON.fromJson(request("POST", "/v1/invites/" + id + "/accept", new JsonObject(), true), JoinInfo.class);
     }

@@ -50,10 +50,11 @@ public class BlazeHostServersScreen extends Screen {
                     + (server.hostname != null ? "  " + server.hostname : "");
             this.addRenderableWidget(Widgets.label(this.font, cx - 154, y, 308, truncate(line, 42)));
             y += 16;
-            this.addRenderableWidget(Widgets.button(cx - 154, y, 72, 20, "START", b -> act(() -> BlazeHostClient.get().api().startCloudServer(server.id))));
-            this.addRenderableWidget(Widgets.button(cx - 78, y, 72, 20, "STOP", b -> act(() -> BlazeHostClient.get().api().stopCloudServer(server.id))));
-            this.addRenderableWidget(Widgets.button(cx + 2, y, 80, 20, "COPY IP", b -> copyIp(server)));
-            this.addRenderableWidget(Widgets.button(cx + 86, y, 68, 20, "DELETE", b -> act(() -> BlazeHostClient.get().api().deleteCloudServer(server.id))));
+            this.addRenderableWidget(Widgets.button(cx - 154, y, 58, 20, "START", b -> act(() -> BlazeHostClient.get().api().startCloudServer(server.id))));
+            this.addRenderableWidget(Widgets.button(cx - 92, y, 58, 20, "STOP", b -> act(() -> BlazeHostClient.get().api().stopCloudServer(server.id))));
+            this.addRenderableWidget(Widgets.button(cx - 30, y, 72, 20, "CONSOLE", b -> this.minecraft.gui.setScreen(new BlazeHostConsoleScreen(this, server))));
+            this.addRenderableWidget(Widgets.button(cx + 46, y, 64, 20, "COPY IP", b -> copyIp(server)));
+            this.addRenderableWidget(Widgets.button(cx + 114, y, 40, 20, "DEL", b -> act(() -> BlazeHostClient.get().api().deleteCloudServer(server.id))));
             y += 24;
             shown++;
         }

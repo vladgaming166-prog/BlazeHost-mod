@@ -66,7 +66,8 @@ describe("BlazeHost backend", () => {
   it("serves a public status page", async () => {
     const response = await app.inject({ method: "GET", url: "/" });
     expect(response.statusCode).toBe(200);
-    expect(response.body).toContain("Account server is online");
+    expect(response.body).toContain("BlazeHost Server Manager");
+    expect(response.body).toContain("Login or register");
   });
 
   it("rejects duplicate usernames and keeps passwords out of responses", async () => {
@@ -705,6 +706,25 @@ describe("BlazeHost social and cloud", () => {
     expect(created.statusCode).toBe(501);
     expect(created.json().code).toBe("provisioning_unavailable");
     expect(created.json().hostname).toBeUndefined();
+  });
+
+  it("requires auth for the cloud console", async () => {
+    const denied = await app.inject({ method: "GET", url: "/v1/cloud/servers/x/console" });
+    expect(denied.statusCode).toBe(401);
+    const user = await register("ConsoleUser");
+    const missing = await app.inject({
+      method: "GET",
+      url: "/v1/cloud/servers/00000000-0000-0000-0000-000000000001/console",
+      headers: { authorization: `Bearer ${user.token}` },
+    });
+    expect(missing.statusCode).toBe(404);
+    const sendDenied = await app.inject({
+      method: "POST",
+      url: "/v1/cloud/servers/00000000-0000-0000-0000-000000000001/console",
+      headers: { authorization: `Bearer ${user.token}` },
+      payload: { command: "list" },
+    });
+    expect(sendDenied.statusCode).toBe(404);
   });
 
   it("persists privacy settings", async () => {

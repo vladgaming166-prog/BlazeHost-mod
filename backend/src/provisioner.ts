@@ -133,7 +133,12 @@ export function sendCommand(id: string, command: string): boolean {
   if (!current || current.child.exitCode != null) {
     return false;
   }
-  current.child.stdin.write(command.replace(/\n/g, " ") + "\n");
+  const line = command.replace(/\r/g, " ").replace(/\n/g, " ").trim().replace(/^\/+/, "");
+  if (!line) {
+    return false;
+  }
+  current.logs.push("> " + line);
+  current.child.stdin.write(line + "\n");
   return true;
 }
 
@@ -291,10 +296,10 @@ async function paperJar(version: string): Promise<{ url: string; version: string
   try {
     const versions = await (await fetch("https://api.papermc.io/v2/projects/paper")).json() as { versions?: string[] };
     const list = versions.versions ?? [];
-    const resolved = list.includes(version) ? version : list[list.length - 1];
-    if (!resolved) {
+    if (!list.includes(version)) {
       return null;
     }
+    const resolved = version;
     const builds = await (await fetch(`https://api.papermc.io/v2/projects/paper/versions/${resolved}/builds`)).json() as {
       builds?: { build: number; downloads: { application: { name: string } } }[];
     };

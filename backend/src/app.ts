@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import { z } from "zod";
 import { type Db } from "./db.js";
@@ -90,6 +91,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const wsRelay = options.wsRelay ?? new WsRelay();
   const dummyPassword = await hashPassword(randomToken());
   const app = Fastify({ logger: false, trustProxy: true });
+  await app.register(cors, {
+    origin: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Authorization", "Content-Type", "Accept"],
+    maxAge: 86400,
+  });
   let websockets = options.enableWebsocket !== false;
   if (websockets) {
     try {
