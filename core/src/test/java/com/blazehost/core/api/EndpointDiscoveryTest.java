@@ -28,4 +28,12 @@ class EndpointDiscoveryTest {
         assertFalse(EndpointDiscovery.isEphemeralTunnel("https://api.example"));
         assertFalse(EndpointDiscovery.isEphemeralTunnel("auto"));
     }
+
+    @Test
+    void forgetClearsCachedEndpointsWithoutChangingExplicitHosts() {
+        EndpointDiscovery.forget();
+        assertEquals("https://api.example", EndpointDiscovery.resolve("https://api.example/"));
+        EndpointDiscovery.forget();
+        assertEquals("https://api.example", EndpointDiscovery.resolve("https://api.example/"));
+    }
 }

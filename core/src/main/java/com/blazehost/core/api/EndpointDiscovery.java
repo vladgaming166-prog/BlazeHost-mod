@@ -50,11 +50,21 @@ public final class EndpointDiscovery {
         }
     }
 
+    public static void forget() {
+        lastGood = null;
+        lastGoodAt = 0;
+        cached = null;
+        cachedAt = 0;
+    }
+
     public static String resolve(String configured) {
         long now = System.currentTimeMillis();
         if (lastGood != null && now - lastGoodAt < 45_000) {
             if (isLocalDefault(configured) || isEphemeralTunnel(configured) || lastGood.equals(trimSlash(configured))) {
-                return lastGood;
+                if (!isEphemeralTunnel(lastGood) || reachable(lastGood)) {
+                    return lastGood;
+                }
+                forget();
             }
         }
         if (!isLocalDefault(configured)) {
@@ -64,9 +74,9 @@ public final class EndpointDiscovery {
                 return explicit;
             }
         }
-        String discovered = fetchDiscovery();
-        if (discovered != null && !discovered.isBlank() && reachable(discovered)) {
-            remember(trimSlash(discovered));
+        String discovered = fetchLiveDiscovery();
+        if (discovered != null) {
+            remember(discovered);
             return lastGood;
         }
         if (FALLBACK_API != null && !FALLBACK_API.isBlank() && reachable(FALLBACK_API)) {
@@ -74,6 +84,20 @@ public final class EndpointDiscovery {
             return lastGood;
         }
         return DEFAULT_LOCAL;
+    }
+
+    private static String fetchLiveDiscovery() {
+        String discovered = fetchDiscovery();
+        if (discovered != null && !discovered.isBlank() && reachable(discovered)) {
+            return trimSlash(discovered);
+        }
+        cached = null;
+        cachedAt = 0;
+        discovered = fetchDiscovery();
+        if (discovered != null && !discovered.isBlank() && reachable(discovered)) {
+            return trimSlash(discovered);
+        }
+        return null;
     }
 
     public static String fetchDiscovery() {

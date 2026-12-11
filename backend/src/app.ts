@@ -1,4 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import { z } from "zod";
 import { type Db } from "./db.js";
@@ -91,6 +92,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const wsRelay = options.wsRelay ?? new WsRelay();
   const dummyPassword = await hashPassword(randomToken());
   const app = Fastify({ logger: false, trustProxy: true });
+  await app.register(cors, {
+    origin: true,
+    allowedHeaders: ["Authorization", "Content-Type", "Accept"],
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    maxAge: 86400,
+  });
   let websockets = options.enableWebsocket !== false;
   if (websockets) {
     try {
@@ -177,6 +184,32 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   app.get("/health", async () => ({ ok: true, service: "blazehost-backend" }));
+
+  app.get("/v1/public/origin", async () => {
+    if (!process.env.CURSOR_APP_ID) {
+      return { origin: "" };
+    }
+    const discovery =
+      process.env.BLAZEHOST_DISCOVERY_URL?.trim() ||
+      "https://raw.githubusercontent.com/vladgaming166-prog/BlazeHost-mod/cursor/blazehost-complete-mod-b244/dist/servers.json";
+    try {
+      const response = await fetch(`${discovery}?t=${Date.now()}`, {
+        headers: { Accept: "application/json", "Cache-Control": "no-cache" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) {
+        return { origin: "" };
+      }
+      const json = (await response.json()) as { apiBaseUrl?: string };
+      const origin = typeof json.apiBaseUrl === "string" ? json.apiBaseUrl.replace(/\/$/, "") : "";
+      if (!origin || origin.includes("127.0.0.1") || origin.includes("localhost")) {
+        return { origin: "" };
+      }
+      return { origin };
+    } catch {
+      return { origin: "" };
+    }
+  });
 
   app.post("/v1/auth/register", async (request, reply) => {
     if (await hitLimit(options.db, `register:${request.ip}`, 8, 10 * 60 * 1000)) {

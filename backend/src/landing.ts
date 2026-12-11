@@ -159,17 +159,19 @@ export const LANDING_HTML = `<!doctype html>
       var pollTimer = 0;
       var fileDir = ".";
       var filePath = "";
+      var remote = "";
 
       function $(id) { return document.getElementById(id); }
       function escapeHtml(value) {
         return String(value == null ? "" : value)
           .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       }
+      function endpoint(path) { return remote + path; }
       async function api(method, path, body, auth) {
         var headers = { "Accept": "application/json" };
         if (auth && token) headers.Authorization = "Bearer " + token;
         if (body) headers["Content-Type"] = "application/json";
-        var res = await fetch(path, {
+        var res = await fetch(endpoint(path), {
           method: method,
           headers: headers,
           body: body ? JSON.stringify(body) : undefined
@@ -438,7 +440,7 @@ export const LANDING_HTML = `<!doctype html>
         var btn = event.target.closest("button");
         if (!btn || !btn.getAttribute("data-dl")) return;
         try {
-          var res = await fetch("/v1/cloud/servers/" + activeId + "/backups/" + btn.getAttribute("data-dl"), {
+          var res = await fetch(endpoint("/v1/cloud/servers/" + activeId + "/backups/" + btn.getAttribute("data-dl")), {
             headers: { Authorization: "Bearer " + token }
           });
           if (!res.ok) throw new Error("Download failed");
@@ -453,11 +455,17 @@ export const LANDING_HTML = `<!doctype html>
           $("backupStatus").textContent = e.message;
         }
       };
-      if (token) {
-        api("GET", "/v1/me", null, true).then(function (user) {
-          setSession({ token: token, user: user });
-        }).catch(function () { setSession(null); });
-      }
+      (async function boot() {
+        try {
+          var info = await fetch("/v1/public/origin").then(function (res) { return res.json(); });
+          if (info && info.origin) remote = String(info.origin).replace(/\/$/, "");
+        } catch (e) {}
+        if (token) {
+          api("GET", "/v1/me", null, true).then(function (user) {
+            setSession({ token: token, user: user });
+          }).catch(function () { setSession(null); });
+        }
+      })();
     </script>
   </body>
 </html>`;

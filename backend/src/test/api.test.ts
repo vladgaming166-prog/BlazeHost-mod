@@ -70,9 +70,31 @@ describe("BlazeHost backend", () => {
     expect(response.body).toContain("File manager");
     expect(response.body).toContain("join code");
     expect(response.body).toContain("Login or register");
+    expect(response.body).toContain("/v1/public/origin");
     expect(response.body).not.toContain("githubusercontent.com");
     expect(response.body).not.toContain("servers.json");
     expect(response.body).not.toContain("apiBase");
+  });
+
+  it("keeps same-origin login on the hosting node", async () => {
+    const response = await app.inject({ method: "GET", url: "/v1/public/origin" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ origin: "" });
+  });
+
+  it("allows the hosted manager to call the account API", async () => {
+    const response = await app.inject({
+      method: "OPTIONS",
+      url: "/v1/auth/login",
+      headers: {
+        origin: "https://blazehost.apps.grok.bot",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "authorization,content-type",
+      },
+    });
+    expect(response.statusCode).toBeGreaterThanOrEqual(200);
+    expect(response.statusCode).toBeLessThan(300);
+    expect(response.headers["access-control-allow-origin"]).toBe("https://blazehost.apps.grok.bot");
   });
 
   it("rejects duplicate usernames and keeps passwords out of responses", async () => {

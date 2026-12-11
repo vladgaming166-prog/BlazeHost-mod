@@ -172,15 +172,36 @@ public final class BlazeHostClient {
         if (password == null || password.length() < 8) {
             throw new ApiException(400, "invalid_password", "Password must be at least 8 characters.");
         }
-        AuthSession session = api().register(username, password, kind, uuid, mcName);
-        storeAuth(session);
-        return session;
+        try {
+            AuthSession session = api().register(username, password, kind, uuid, mcName);
+            storeAuth(session);
+            return session;
+        } catch (ApiException first) {
+            AuthSession session = retryAfterNetworkDrop(() -> api().register(username, password, kind, uuid, mcName), first);
+            storeAuth(session);
+            return session;
+        }
     }
 
     public AuthSession login(String username, String password) {
-        AuthSession session = api().login(username, password);
-        storeAuth(session);
-        return session;
+        try {
+            AuthSession session = api().login(username, password);
+            storeAuth(session);
+            return session;
+        } catch (ApiException first) {
+            AuthSession session = retryAfterNetworkDrop(() -> api().login(username, password), first);
+            storeAuth(session);
+            return session;
+        }
+    }
+
+    private AuthSession retryAfterNetworkDrop(java.util.function.Supplier<AuthSession> again, ApiException first) {
+        if (first.status != 0 && !"network".equals(first.code)) {
+            throw first;
+        }
+        EndpointDiscovery.forget();
+        this.api = null;
+        return again.get();
     }
 
     public void logout() {
